@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Asset pipeline: fetch CC0 sources -> Blender generators (in parallel) -> CC0 kit (replaces vehicles/props with
+# Asset pipeline: fetch CC0 sources -> Blender generators (in parallel) -> CC0 kit (rooftop props and stalls with
 # CC0 assets, art/THIRD_PARTY.md) -> art/export/*.fbx -> UE uassets + CC0 materials/LODs, T3 materials,
 # then the OmaFx commandlet builds the T3 Niagara systems. Two editor boots total. Then package as usual.
 set -euo pipefail
