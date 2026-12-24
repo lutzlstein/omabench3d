@@ -94,7 +94,10 @@ void ABenchGameMode::BuildDownpour()
 	UStaticMesh* Vent = OmaBench::LoadMesh(TEXT("SM_Vent"));
 	for (int32 i = 0; i < 10; ++i)
 	{
-		const FVector L(Rng.FRandRange(-700, 700), 900 + i * 760 + Rng.FRandRange(-150, 150), 0);
+		// Vents sit in the gutters, alternating sides (the seeded x draw is kept so later draws do not shift):
+		// scattered over the carriageway they put the plumes in the camera's path.
+		FVector L(Rng.FRandRange(-700, 700), 900 + i * 760 + Rng.FRandRange(-150, 150), 0);
+		L.X = (i % 2) ? 780.f : -780.f;
 		Place(Vent, L, Rng.FRandRange(0, 90), Common);
 		Fx(TEXT("NS_Steam"), Site, L + FVector(0, 0, 12), 17 * i + 1);
 	}
@@ -184,18 +187,18 @@ void ABenchGameMode::UpdateDownpour(double T)
 	if (!Camera) return;
 	// Street-level walk north through the market: Catmull-Rom through (x, y, z) keys, 60 s.
 	static const double Kt[] = { 0, 9.6, 19.2, 28.8, 38.4, 48, 60 };   // ~22% faster, same 60 s
-	static const FVector Kp[] = { {300,300,190}, {-150,1900,175}, {350,3500,175}, {-300,5000,160}, {450,6600,270}, {-350,7650,250}, {-150,9300,240} };
+	static const FVector Kp[] = { {120,300,190}, {-80,1900,175}, {140,3500,175}, {-120,5000,170}, {160,6600,230}, {-140,7650,235}, {-60,9300,240} };   // near the centre line, gentle drift
 	int32 k = 0; while (k < 5 && T > Kt[k + 1]) ++k;
 	const double u = (T - Kt[k]) / (Kt[k + 1] - Kt[k]);
 	auto Key = [&](int32 i) { return Kp[FMath::Clamp(i, 0, 6)]; };
 	const FVector P0 = Key(k - 1), P1 = Key(k), P2 = Key(k + 1), P3 = Key(k + 2);
 	const double u2 = u * u, u3 = u2 * u;
 	const FVector Pos = 0.5 * ((2 * P1) + (-P0 + P2) * u + (2 * P0 - 5 * P1 + 4 * P2 - P3) * u2 + (-P0 + 3 * P1 - 3 * P2 + P3) * u3);
-	// Look ahead down the market, glance up at the drones mid-run and at the failing sign.
+	// Look ahead down the market, with one glance at the failing sign. (The old mid-run tilt up toward the drones
+	// had no subject in frame: it showed sky and the overpass underside.)
 	FVector Look = Pos + FVector(0, 1500, 60);
-	Look = FMath::Lerp(Look, FVector(0, 4500, 1600), OmaBench::Smooth((T - 26) / 5) * (1 - OmaBench::Smooth((T - 33) / 5)));
 	Look = FMath::Lerp(Look, SparkPos, 0.6 * OmaBench::Smooth((T - 6) / 4) * (1 - OmaBench::Smooth((T - 13) / 4)));
-	FRotator R = (Look - Pos).Rotation(); R.Roll = 1.5f * FMath::Sin(T * 0.6);
+	const FRotator R = (Look - Pos).Rotation();
 	Camera->SetActorLocationAndRotation(Pos, R);
 	if (RainHost) RainHost->SetActorLocation(FVector(Pos.X, Pos.Y + 800, 0));
 	if (APlayerController* PC = GetWorld()->GetFirstPlayerController()) if (PC->GetViewTarget() != Camera) PC->SetViewTarget(Camera);

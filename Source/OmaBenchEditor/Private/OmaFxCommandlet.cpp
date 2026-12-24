@@ -261,7 +261,8 @@ int32 UOmaFxCommandlet::Main(const FString& Params)
 		FName Sc = B.Add(TEXT("PU"), TEXT("ScaleColor")); (void)Sc;
 		B.Renderer(UNiagaraSpriteRendererProperties::StaticClass(), Sprite(TEXT("/Game/OmaBench/Materials/M_FxSpark.M_FxSpark"), true));
 	});
-	// Vent steam: rising, curl-noise churned, growing lit puffs (heavy translucent overdraw near the lens).
+	// Vent steam: a rising, curl-noise churned plume of growing lit puffs (~6 m tall). Puffs start small and leave the
+	// ground fast: slow 70 cm puffs growing to 4 m while rising 2 m were cut in half by the street and read as white domes.
 	Build(TEXT("NS_Steam"), 404, [](FSysBuilder& B) {
 		B.Emitter(Bounds(2500, 2500, -100, 2500));
 		FName Sr = B.Add(TEXT("EU"), TEXT("SpawnRate")); B.Set(TEXT("EU"), Sr, TEXT("SpawnRate"), TEXT("@User.SteamRate"));
@@ -270,13 +271,13 @@ int32 UOmaFxCommandlet::Main(const FString& Params)
 		B.Set(TEXT("PS"), In, TEXT("Color Mode"), TEXT("Direct Set"));
 		B.Set(TEXT("PS"), In, TEXT("Color"), TEXT("0.55,0.6,0.68,0.05"));
 		B.Set(TEXT("PS"), In, TEXT("Sprite Size Mode"), TEXT("Uniform"));
-		B.Set(TEXT("PS"), In, TEXT("Uniform Sprite Size"), TEXT("70"));
-		FName Sh = B.Add(TEXT("PS"), TEXT("Shape")); B.Set(TEXT("PS"), Sh, TEXT("Shape Primitive"), TEXT("Sphere")); B.Set(TEXT("PS"), Sh, TEXT("Sphere Radius"), TEXT("40"));
-		FName Cn = B.Add(TEXT("PS"), TEXT("Cone")); B.Set(TEXT("PS"), Cn, TEXT("Cone Angle"), TEXT("20")); B.Set(TEXT("PS"), Cn, TEXT("Velocity Strength"), TEXT("180"));
+		B.Set(TEXT("PS"), In, TEXT("Uniform Sprite Size"), TEXT("45"));
+		FName Sh = B.Add(TEXT("PS"), TEXT("Shape")); B.Set(TEXT("PS"), Sh, TEXT("Shape Primitive"), TEXT("Sphere")); B.Set(TEXT("PS"), Sh, TEXT("Sphere Radius"), TEXT("22"));
+		FName Cn = B.Add(TEXT("PS"), TEXT("Cone")); B.Set(TEXT("PS"), Cn, TEXT("Cone Angle"), TEXT("12")); B.Set(TEXT("PS"), Cn, TEXT("Velocity Strength"), TEXT("260"));
 		FName Cu = B.Add(TEXT("PU"), TEXT("Curl")); B.Set(TEXT("PU"), Cu, TEXT("Noise Strength"), TEXT("220")); B.Set(TEXT("PU"), Cu, TEXT("Noise Frequency"), TEXT("0.004"));
-		FName Dr = B.Add(TEXT("PU"), TEXT("Drag")); B.Set(TEXT("PU"), Dr, TEXT("Drag"), TEXT("0.8"));
+		FName Dr = B.Add(TEXT("PU"), TEXT("Drag")); B.Set(TEXT("PU"), Dr, TEXT("Drag"), TEXT("0.3"));
 		B.Add(TEXT("PU"), TEXT("Solve"));
-		FName Ss = B.Add(TEXT("PU"), TEXT("ScaleSize")); B.Set(TEXT("PU"), Ss, TEXT("Scale Sprite Size Mode"), TEXT("Uniform")); B.Set(TEXT("PU"), Ss, TEXT("Uniform Scale Factor"), TEXT("=1.0 + Particles.NormalizedAge * 5.0"));
+		FName Ss = B.Add(TEXT("PU"), TEXT("ScaleSize")); B.Set(TEXT("PU"), Ss, TEXT("Scale Sprite Size Mode"), TEXT("Uniform")); B.Set(TEXT("PU"), Ss, TEXT("Uniform Scale Factor"), TEXT("=1.0 + Particles.NormalizedAge * 4.0"));
 		FName Sc = B.Add(TEXT("PU"), TEXT("ScaleColor")); B.Set(TEXT("PU"), Sc, TEXT("Scale Alpha"), TEXT("=saturate(Particles.NormalizedAge * 6.0) * (1.0 - Particles.NormalizedAge)"));
 		B.Renderer(UNiagaraSpriteRendererProperties::StaticClass(), Sprite(TEXT("/Game/OmaBench/Materials/M_FxSmoke.M_FxSmoke"), false, true, 220.f));
 	});

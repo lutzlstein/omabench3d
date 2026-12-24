@@ -35,6 +35,7 @@ public:
 	UPROPERTY() TArray<TObjectPtr<AActor>> T1Actors;
 	UPROPERTY() TArray<TObjectPtr<AActor>> T2Actors;
 	UPROPERTY() TArray<TObjectPtr<AActor>> T3Actors;
+	UPROPERTY() TObjectPtr<AActor> CrowdHost;
 
 	// Read-only state for the HUD.
 	EBenchPhase GetPhase() const { return Phase; }
@@ -62,7 +63,8 @@ public:
 
 	// Quality tier (3DMark-style): fixed internal render resolution + content/feature budgets.
 	// Scores are only comparable within one tier.
-	struct FTierCfg { const TCHAR* Name; int32 W, H; float Rain, Splash, Steam, Smoke, SearchScatter, TranslucencyPct; bool bHwrt; int32 Fog, FogGrid, FogZ, Shadow; };
+	struct FTierCfg { const TCHAR* Name; int32 W, H; float Rain, Splash, Steam, Smoke, SearchScatter, TranslucencyPct; bool bHwrt; int32 Fog, FogGrid, FogZ, Shadow;
+		int32 Cars, Peds, DebrisT2, DebrisT3; };   // T1-T3 embedded CPU load budgets
 	static const FTierCfg& TierCfg(const FString& Name);
 	const FTierCfg& Cfg() const { return TierCfg(Tier); }
 
@@ -81,7 +83,7 @@ private:
 	UPROPERTY() TObjectPtr<AActor> RainHost;
 	UPROPERTY() TObjectPtr<class UExponentialHeightFogComponent> CityFog;
 	UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> SkyMID;   // night sky dome (per-test cloud/glow params)
-	void UpdateLightning(double T);
+	void UpdateLightning(double T); int32 BoltEv = -1; float BoltAz = 0;
 	void ApplySky(const FString& Id);
 	struct FDrone { TObjectPtr<AActor> Actor; TObjectPtr<class USpotLightComponent> Search; TObjectPtr<class UPointLightComponent> NavL, NavR; int32 Index; };
 	TArray<FDrone> Drones;   // actors are also held (GC-safe) via T3Actors
@@ -94,8 +96,22 @@ private:
 	UPROPERTY() TArray<TObjectPtr<class UMaterialInstanceDynamic>> HeroFlash;   // [red, blue]
 	UPROPERTY() TArray<TObjectPtr<class UPointLightComponent>> HeroLights;      // [red, blue]
 	UPROPERTY() TArray<TObjectPtr<AActor>> Traffic;
+	// CPU load (BenchCpuLoad.cpp): MassEntity street traffic + crowd in the city, seeded Chaos debris in T2/T3.
+	void BuildCpuLoad(); void ResetCpuLoad(); void UpdateCpuLoad(double T); void SampleCpuTiming(); void FlushCpuTiming(int32 TestIndex);
+	struct FDebrisSite { FString Test; FVector Center, Extent; float ZMin, ZMax, Every, First; int32 PerBurst; FVector Vel; float Jitter, Spin;
+		FVector BlastAt; TArray<float> BlastT; float BlastV; TArray<class UPrimitiveComponent*> Bodies; TArray<class UStaticMeshComponent*> Meshes;
+		int32 Next = 0, Burst = 0, Blasts = 0; double NextT = 0;
+		bool bStack = false; FVector StackMin = FVector::ZeroVector, StackMax = FVector::ZeroVector; };   // bStack: all bodies start as stacked cargo inside StackMin..StackMax
+	TArray<FDebrisSite> Debris;                       // components are owned by the site actors (held in T2Actors / T3Actors)
+	TSharedPtr<class FBenchCrowd> Crowd;
+	TArray<double> AccCoreSum; int32 AccCoreN = 0;
+	bool bCpuLoad = true, bDynCheck = false; float CpuScale = 1.f;
+	double AccGame = 0, AccRender = 0, AccRhi = 0, AccGpu = 0, AccSim = 0; int32 AccN = 0, AccSteps = 0, AccBodies = 0;
+	float DynMin = FLT_MAX; double DynMinT = 0; FString DynWhat;
+	TArray<TSharedPtr<class FJsonObject>> CpuTiming;
 	TArray<FCarLane> TrafficLanes;
 	void ActivateTest(int32 Index);
+	void SetFade(float Alpha);
 	int32 RunCamPathCheck(float Clearance);
 	TSharedRef<class FJsonObject> ApplyRtConfig(const FString& Id);
 	TArray<FString> TestIds; int32 CurrentTest = 0;

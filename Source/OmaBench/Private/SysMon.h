@@ -13,6 +13,8 @@ struct FSysSnapshot
 	float GpuUtil = -1, GpuTempC = -1, GpuMHz = -1, GpuPowerW = -1, VramUsedGiB = -1, VramTotalGiB = -1;
 	FString GpuSource;
 	TArray<float> CpuHist, GpuHist; // oldest -> newest, 0..100
+	TArray<float> PerCore; // 0..100, one per logical CPU
+	float CpuBusiest = -1;
 	int32 Samples = 0;
 };
 struct FSysStat { double Sum = 0; float Peak = -1; int32 N = 0; void Add(float V) { if (V < 0) return; Sum += V; ++N; Peak = FMath::Max(Peak, V); } };
@@ -38,6 +40,7 @@ private:
 	FSysSnapshot Snap; FSysStats Stats;
 	// sampler-thread-only state
 	uint64 PrevIdle = 0, PrevTotal = 0;
+	TArray<uint64> PrevCoreTotal, PrevCoreIdle;
 	FString CpuTempPath, AmdDir;
 	TArray<FString> FreqPaths;
 	void* NvLib = nullptr; void* NvDev = nullptr;

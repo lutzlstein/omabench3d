@@ -1,5 +1,5 @@
-#include "UnrealClient.h"
 #include "BenchGameMode.h"
+#include "UnrealClient.h"
 #include "BenchHUD.h"
 #include "Engine/LocalFogVolume.h"
 #include "Components/LocalFogVolumeComponent.h"
@@ -23,6 +23,7 @@
 #include "Engine/Engine.h"
 #include "GameFramework/GameUserSettings.h"
 #include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Misc/CommandLine.h"
@@ -72,10 +73,10 @@ static FString AppVersion() { FString V; GConfig->GetString(TEXT("/Script/Engine
 
 const ABenchGameMode::FTierCfg& ABenchGameMode::TierCfg(const FString& Name)
 {
-	//                         name        render W x H   rain     splash   steam  smoke  scatter transl% hwrt  fog grid z  shadow
-	static const FTierCfg L = { TEXT("light"),    1280,  720, 100000.f, 25000.f, 120.f,  80.f, 0.f,  50.f, false, 0,  16,  64, 1 };
-	static const FTierCfg S = { TEXT("standard"), 1920, 1080, 200000.f, 50000.f, 240.f, 150.f, 2.f,  50.f, true,  1,  16,  64, 2 };
-	static const FTierCfg X = { TEXT("extreme"),  2560, 1440, 400000.f,120000.f, 600.f, 300.f, 4.f,  70.f, true,  1,   8, 128, 3 };
+	//                         name        render W x H   rain     splash   steam  smoke  scatter transl% hwrt  fog grid z  shadow  cars  peds  debris T2/T3
+	static const FTierCfg L = { TEXT("light"),    1280,  720, 100000.f, 25000.f, 120.f,  80.f, 0.f,  50.f, false, 0,  16,  64, 1,       500, 2500,  60, 220 };
+	static const FTierCfg S = { TEXT("standard"), 1920, 1080, 200000.f, 50000.f, 240.f, 150.f, 2.f,  50.f, true,  1,  16,  64, 2,      1000, 5000, 120, 450 };
+	static const FTierCfg X = { TEXT("extreme"),  2560, 1440, 400000.f,120000.f, 600.f, 300.f, 4.f,  70.f, true,  1,   8, 128, 3,      1600, 8000, 200, 800 };
 	return Name == TEXT("light") ? L : Name == TEXT("extreme") ? X : S;
 }
 
@@ -121,6 +122,9 @@ void ABenchGameMode::ParseArgs()
 	PixelSize = FMath::Max(1, FMath::RoundToInt(ResY / 360.f));
 	{ FString T; if (FParse::Value(Cmd, TEXT("-tier="), T)) Tier = TierCfg(T.ToLower()).Name; }
 	bProfileGpu = FParse::Param(Cmd, TEXT("profilegpu"));
+	// -cpuload=0: no traffic / crowd / debris (A/B baseline). -cpuscale=F scales those counts (dev tuning).
+	{ int32 C = 1; FParse::Value(Cmd, TEXT("-cpuload="), C); bCpuLoad = C != 0; FParse::Value(Cmd, TEXT("-cpuscale="), CpuScale); CpuScale = FMath::Clamp(CpuScale, 0.f, 8.f); }
+	bDynCheck = FParse::Param(Cmd, TEXT("dyncheck"));   // dev: log the camera's minimum distance to moving agents / debris per test
 	FParse::Value(Cmd, TEXT("-devshots="), DevShotDir);   // dev: game-rendered frames every 5 s of each test (use with -RenderOffscreen)
 	FParse::Value(Cmd, TEXT("-pixel="), PixelSize); PixelSize = FMath::Clamp(PixelSize, 0, 16);
 	FString Tests; FParse::Value(Cmd, TEXT("-tests="), Tests, /*bShouldStopOnSeparator*/ false);
@@ -274,7 +278,22 @@ void ABenchGameMode::BuildScene()
 			// street clutter: kiosks, parked vans, barriers
 			if (!bAvenue || Rng.FRand() < 0.5f)
 				for (int32 k = 0; k < 2; ++k)
-				{ Clutter->AddInstance(FTransform(FRotator(0, Rng.FRandRange(0,180), 0), Base + FVector(Rng.FRandRange(-400,400), Rng.FRandRange(-400,400), 60), FVector(Rng.FRandRange(0.6f,3.f), Rng.FRandRange(0.6f,1.5f), Rng.FRandRange(0.8f,2.f)))); ++Count; }
+				{
+					// Same seeded draws (same expression, same order) as 0.4.0; then moved off the carriageway onto the
+					// kerb, aligned with the street, so the street traffic and crowd lanes (BenchCrowd) stay clear.
+					FTransform CX(FRotator(0, Rng.FRandRange(0,180), 0), Base + FVector(Rng.FRandRange(-400,400), Rng.FRandRange(-400,400), 60), FVector(Rng.FRandRange(0.6f,3.f), Rng.FRandRange(0.6f,1.5f), Rng.FRandRange(0.8f,2.f)));
+					FVector L = CX.GetLocation(), Sc = CX.GetScale3D(); Sc.Y = FMath::Min(Sc.Y, 1.f);
+					const bool bXs = bAvenue || FMath::Abs(FMath::Abs(GX) - 10) <= 1 || GX % 5 == 0;
+					const bool bYs = FMath::Abs(GY + 12) <= 1 || FMath::Abs(GY - 12) <= 1 || FMath::Abs(GY - 30) <= 1 || GY % 6 == 0;
+					const float Cx = bAvenue ? 0.f : FMath::Abs(FMath::Abs(GX) - 10) <= 1 ? FMath::Sign(float(GX)) * 10000.f : GX * Cell;
+					const float Hx = (bAvenue || FMath::Abs(FMath::Abs(GX) - 10) <= 1) ? 1500.f : 500.f;
+					const bool bWy = FMath::Abs(GY + 12) <= 1 || FMath::Abs(GY - 12) <= 1 || FMath::Abs(GY - 30) <= 1;
+					const float Cy = bWy ? FMath::RoundToFloat(GY / 6.f) * 6000.f : GY * Cell, Hy = bWy ? 1500.f : 500.f;
+					const float Kerb = 50.f * Sc.Y + 10.f;
+					if (bXs) L.X = Cx + (L.X >= Cx ? 1.f : -1.f) * (Hx - Kerb);
+					if (bYs) L.Y = Cy + (L.Y >= Cy ? 1.f : -1.f) * (Hy - Kerb);
+					Clutter->AddInstance(FTransform(FRotator(0, bXs && !bYs ? 90.f : 0.f, 0), L, Sc)); ++Count;
+				}
 			continue;
 		}
 		FVector2D RouteQ; const bool bNearRoute = RouteDist(FVector2D(Base.X, Base.Y), RouteQ) < 2600.f;
@@ -458,23 +477,23 @@ void ABenchGameMode::UpdateCars(double T)
 }
 
 // City-grid flight path: street waypoints with 90-degree corners, each rounded by a
-// circular fillet, sampled once into a dense polyline and walked at constant speed.
+// wide circular arc, sampled once into a dense polyline and walked at constant speed.
 // Streets are at GX%5==0 (x = k*5000) and GY%6==0 (y = k*6000), so every leg stays in a canyon.
 static const TArray<FVector2D>& CityPath(TArray<float>& OutCum)
 {
 	static TArray<FVector2D> Pts; static TArray<float> Cum;
 	if (Pts.Num() == 0)
 	{
-		const FVector2D* W = GRoute; const int32 NW = UE_ARRAY_COUNT(GRoute); const float R = 420.f;
+		const FVector2D* W = GRoute; const int32 NW = UE_ARRAY_COUNT(GRoute); const float R = 3500.f;   // 35 m arcs: a quarter turn takes ~2.5 s at 22 m/s, inside the 30 m boulevards
 		Pts.Add(W[0]);
 		for (int32 i = 1; i < NW - 1; ++i)
 		{
 			const FVector2D In = (W[i] - W[i-1]).GetSafeNormal(), Out = (W[i+1] - W[i]).GetSafeNormal();
 			const FVector2D A = W[i] - In * R, B = W[i] + Out * R, C = A + Out * R; // arc centre
 			Pts.Add(A);
-			for (int32 k = 1; k < 12; ++k)
+			for (int32 k = 1; k < 48; ++k)
 			{
-				const float t = k / 12.f * HALF_PI;
+				const float t = k / 48.f * HALF_PI;
 				Pts.Add(C - Out * R * FMath::Cos(t) + In * R * FMath::Sin(t));
 			}
 			Pts.Add(B);
@@ -501,13 +520,17 @@ void ABenchGameMode::UpdateCamera(double T)
 	// 60 s loop over the street grid (5 corners), deterministic in T.
 	TArray<float> Cum; CityPath(Cum); const float Len = Cum.Last();
 	const double u = FMath::Clamp(T / 60.0, 0.0, 1.0);
-	auto PosAt = [&](double uu){ const FVector2D XY = PathAt(float(uu * Len)); return FVector(XY.X, XY.Y, 1900 + 700*FMath::Sin(2*PI*uu*2) + 300*FMath::Sin(2*PI*uu*5)); };
+	auto PosAt = [&](double uu){ const FVector2D XY = PathAt(float(uu * Len)); return FVector(XY.X, XY.Y, 1800 + 400*FMath::Sin(2*PI*uu)); };   // one slow 14-22 m swell over the run
 	const FVector Pos = PosAt(u);
 	// Look ahead along the path (smooths the corner yaw) and bank with the turn rate.
-	const FVector Ahead = PosAt(FMath::Min(1.0, u + 900.0 / Len)) - FVector(0,0,90);   // ~-6 deg: more sky, street reflections stay in frame
-	FVector2D D0, D1; PathAt(float(u * Len), &D0); PathAt(float(u * Len) + 700.f, &D1);
+	// Aim 14 m down the path, ~-6 deg (more sky, street reflections stay in frame). Past the end of the path
+	// the aim point continues along the last leg, so the heading holds instead of collapsing onto the camera.
+	const double ua = u + 1400.0 / Len;
+	FVector2D EndDir; PathAt(Len, &EndDir);
+	const FVector Ahead = PosAt(FMath::Min(1.0, ua)) + FVector(EndDir.X, EndDir.Y, 0) * float(FMath::Max(0.0, ua - 1.0) * Len) - FVector(0,0,140);
+	FVector2D D0, D1; PathAt(float(u * Len), &D0); PathAt(float(u * Len) + 1400.f, &D1);
 	const float Turn = FMath::Clamp(float(D0.X * D1.Y - D0.Y * D1.X), -1.f, 1.f);
-	FRotator R = (Ahead - Pos).Rotation(); R.Roll = -14.f * Turn;
+	FRotator R = (Ahead - Pos).Rotation(); R.Roll = -10.f * Turn;   // ~4 deg of bank in a corner
 	Camera->SetActorLocationAndRotation(Pos, R);
 	if (APlayerController* PC = GetWorld()->GetFirstPlayerController()) if (PC->GetViewTarget() != Camera) PC->SetViewTarget(Camera);
 }
@@ -522,6 +545,13 @@ TSharedRef<FJsonObject> ABenchGameMode::ApplyRtConfig(const FString& Id)
 	// 2 bounces) + 1 spp RT shadows. Extreme: T2 hit-lighting, 4 bounces, refraction, 2 spp RT shadows.
 	const bool bHw = Cfg().bHwrt, bX = Tier == TEXT("extreme");
 	const bool b2 = Id == TEXT("T2") && bHw;
+	{
+		auto SetC = [](const TCHAR* N, const TCHAR* V){ if (IConsoleVariable* C = IConsoleManager::Get().FindConsoleVariable(N)) C->Set(V, ECVF_SetByCode); };
+		SetC(TEXT("r.ScreenPercentage"), *FString::SanitizeFloat(RenderPct));
+		SetC(TEXT("sg.ShadowQuality"), *FString::FromInt(Cfg().Shadow));
+		SetC(TEXT("r.VolumetricFog"), *FString::FromInt(Cfg().Fog));
+		SetC(TEXT("r.SeparateTranslucencyScreenPercentage"), *FString::SanitizeFloat(Cfg().TranslucencyPct));
+	}
 	const TPair<const TCHAR*, const TCHAR*> Cfg[] = {
 		{ TEXT("r.Lumen.HardwareRayTracing"), bHw ? TEXT("1") : TEXT("0") },
 		{ TEXT("r.Lumen.HardwareRayTracing.LightingMode"), b2 && bX ? TEXT("2") : TEXT("0") },
@@ -536,6 +566,7 @@ TSharedRef<FJsonObject> ABenchGameMode::ApplyRtConfig(const FString& Id)
 	};
 	TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
 	O->SetStringField(TEXT("profile"), !bHw ? TEXT("sw-lumen") : b2 ? (bX ? TEXT("hwrt-max") : TEXT("hwrt-standard")) : TEXT("hw-lumen-default"));
+	O->SetNumberField(TEXT("screenPercentage"), FMath::RoundToDouble(RenderPct * 10) / 10);
 	TSharedRef<FJsonObject> Vars = MakeShared<FJsonObject>(); TArray<TSharedPtr<FJsonValue>> Missing;
 	for (const auto& KV : Cfg)
 	{
@@ -581,10 +612,17 @@ void ABenchGameMode::UpdateLightning(double T)
 	}
 	SkyMID->SetScalarParameterValue(TEXT("Flash"), Flash * (Id == TEXT("T3") ? 1.6f : 1.2f));
 	SkyMID->SetScalarParameterValue(TEXT("Bolt"), Bolt);
-	if (Ev >= 0)
+	if (Ev < 0) BoltEv = -1;
+	else
 	{
-		const float Yaw = FMath::DegreesToRadians(Camera->GetActorRotation().Yaw + (H(Ev, 7) - 0.5f) * 80.f);   // inside the view, off-centre
-		SkyMID->SetScalarParameterValue(TEXT("BoltAz"), FMath::Atan2(FMath::Sin(Yaw), FMath::Cos(Yaw)));
+		// Azimuth is latched when the strike starts (inside the view, off-centre) and then stays put in the
+		// world: the bolt must not slide across the sky with the camera.
+		if (Ev != BoltEv)
+		{
+			BoltEv = Ev; const float Yaw = FMath::DegreesToRadians(Camera->GetActorRotation().Yaw + (H(Ev, 7) - 0.5f) * 80.f);
+			BoltAz = FMath::Atan2(FMath::Sin(Yaw), FMath::Cos(Yaw));
+		}
+		SkyMID->SetScalarParameterValue(TEXT("BoltAz"), BoltAz);
 		SkyMID->SetScalarParameterValue(TEXT("BoltSeed"), float(Ev * 17 + Seed % 13));
 	}
 }
@@ -607,7 +645,7 @@ void ABenchGameMode::ActivateTest(int32 Index)
 	ApplySky(Id);
 	if (RtConfigs.Num() <= Index) RtConfigs.SetNum(Index + 1);
 	RtConfigs[Index] = ApplyRtConfig(Id);
-	PathTime = 0;
+	PathTime = 0; ResetCpuLoad();
 	if (Id == TEXT("T2")) UpdateSkyline(0); else if (Id == TEXT("T3")) UpdateDownpour(0); else UpdateCamera(0);
 }
 
@@ -634,6 +672,7 @@ void ABenchGameMode::BeginPlay()
 			BuildDownpour();
 			for (AActor* A : Snap()) if (!Pre.Contains(A)) T3Actors.Add(A);
 		}
+		BuildCpuLoad();
 		float CamCheck = 0;
 		if (FParse::Param(FCommandLine::Get(), TEXT("campathcheck")) || FParse::Value(FCommandLine::Get(), TEXT("-campathcheck="), CamCheck))
 		{
@@ -666,9 +705,16 @@ void ABenchGameMode::EndPlay(const EEndPlayReason::Type Reason)
 	Super::EndPlay(Reason);
 }
 
+void ABenchGameMode::SetFade(float Alpha)
+{
+	if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
+		if (PC->PlayerCameraManager) PC->PlayerCameraManager->SetManualCameraFade(Alpha, FLinearColor::Black, false);
+}
+
 void ABenchGameMode::AbortRun()
 {
 	if (bExitRequested) return;
+	SetFade(0.f);
 	if (Phase == EBenchPhase::Done)
 	{
 		// Already aborted, or on the results screen: Esc just skips the hold.
@@ -710,9 +756,18 @@ void ABenchGameMode::Tick(float DeltaSeconds)
 	else if (GetTestId() == TEXT("T3")) UpdateDownpour(FMath::Fmod(PathTime, 60.0));
 	else { UpdateCamera(FMath::Fmod(PathTime, 60.0)); UpdateCars(PathTime); }
 	UpdateLightning(FMath::Fmod(PathTime, 60.0));
+	UpdateCpuLoad(PathTime);
+	// Every timeline restart (warmup -> pass, pass -> pass, test -> test) is a cut: dip to black around it so the
+	// camera jump and the scene reset are never seen. Camera fade is a post tint; the frame's GPU work is unchanged.
+	{
+		const double Len = Phase == EBenchPhase::Warmup ? WarmupS : DurationS, F = FMath::Min(0.4, 0.2 * Len);
+		const bool bLast = Phase == EBenchPhase::Running && CurrentPass + 1 >= Passes && CurrentTest + 1 >= TestIds.Num();   // results screen keeps the last frame
+		const double In = F > 0 ? PhaseTime / F : 1.0, Out = (F > 0 && !bLast) ? (Len - PhaseTime) / F : 1.0;
+		SetFade(1.f - float(FMath::Clamp(FMath::Min(In, Out), 0.0, 1.0)));
+	}
 	if (Phase == EBenchPhase::Warmup)
 	{
-		if (PhaseTime >= WarmupS) { if (SysMon) SysMon->SetRecording(true); Phase = EBenchPhase::Running; PhaseTime = 0; PathTime = 0; DevShotNext = 0; CurrentFrames.Reset(); CurrentFrames.Reserve(100000); }
+		if (PhaseTime >= WarmupS) { if (SysMon) SysMon->SetRecording(true); Phase = EBenchPhase::Running; PhaseTime = 0; PathTime = 0; ResetCpuLoad(); DevShotNext = 1.0; CurrentFrames.Reset(); CurrentFrames.Reserve(100000); }
 	}
 	else if (Phase == EBenchPhase::Running)
 	{
@@ -722,6 +777,7 @@ void ABenchGameMode::Tick(float DeltaSeconds)
 			DevShotNext = PathTime + 5.0;
 		}
 		if (CurrentFrames.Num() < 2000000) CurrentFrames.Add(float(Dt * 1000.0));
+		SampleCpuTiming();
 		// Safety hint (never aborts): ~3 s worth of >250 ms frames without recovering -> suggest a lower tier.
 		SlowAccum = Dt > 0.25 ? SlowAccum + Dt : FMath::Max(0.0, SlowAccum - Dt);
 		if (!bSlowHint && SlowAccum >= 3.0) { bSlowHint = true; UE_LOG(LogOmaBench, Warning, TEXT("OmaBench slow frames (>250 ms for ~3 s) on tier %s: suggesting a lower tier"), *Tier); }
@@ -731,13 +787,13 @@ void ABenchGameMode::Tick(float DeltaSeconds)
 			PassFrames.Add(MoveTemp(CurrentFrames)); CurrentFrames = {};
 			if (++CurrentPass >= Passes)
 			{
-				TestPassFrames.Add(MoveTemp(PassFrames)); PassFrames = {};
+				TestPassFrames.Add(MoveTemp(PassFrames)); PassFrames = {}; FlushCpuTiming(CurrentTest);
 				if (CurrentTest + 1 >= TestIds.Num()) { FinishRun(); return; }
 				if (SysMon) SysMon->SetRecording(false);
 				CurrentPass = 0; ActivateTest(CurrentTest + 1);
 				Phase = EBenchPhase::Warmup; PhaseTime = 0; return;
 			}
-			PhaseTime = 0; PathTime = 0; CurrentFrames.Reserve(100000);
+			PhaseTime = 0; PathTime = 0; ResetCpuLoad(); CurrentFrames.Reserve(100000);
 		}
 	}
 	if (TotalElapsed - LastProgress >= 1.0) { LastProgress = TotalElapsed; WriteProgress(Phase == EBenchPhase::Warmup ? TEXT("warmup") : TEXT("running")); }
@@ -795,11 +851,12 @@ void ABenchGameMode::FillCommon(const TSharedRef<FJsonObject>& Root) const
 	TSharedRef<FJsonObject> Set = MakeShared<FJsonObject>();
 	Set->SetStringField(TEXT("res"), FString::Printf(TEXT("%dx%d"), ResX, ResY)); Set->SetNumberField(TEXT("passes"), Passes);
 	Set->SetStringField(TEXT("preset"), bQuick ? TEXT("quick") : TEXT("standard")); Set->SetBoolField(TEXT("fullscreen"), bFullscreen);
+	Set->SetBoolField(TEXT("cpuLoad"), bCpuLoad); Set->SetNumberField(TEXT("cpuScale"), CpuScale);
 	Set->SetStringField(TEXT("tier"), Tier); Set->SetStringField(TEXT("renderRes"), FString::Printf(TEXT("%dx%d"), Cfg().W, Cfg().H));
 	Set->SetNumberField(TEXT("screenPercentage"), FMath::RoundToDouble(RenderPct * 10) / 10); Root->SetBoolField(TEXT("slowHint"), bSlowHint);
 	Set->SetNumberField(TEXT("warmupS"), WarmupS); Set->SetStringField(TEXT("theme"), ThemeName); Set->SetBoolField(TEXT("postFx"), !bNoPostFx); Set->SetNumberField(TEXT("pixel"), bNoPostFx ? 0 : PixelSize); Set->SetBoolField(TEXT("hud"), !bNoHud); Set->SetBoolField(TEXT("sysmon"), !bNoSysmon); Set->SetNumberField(TEXT("durationS"), DurationS);
 	{ TArray<TSharedPtr<FJsonValue>> TA; for (const FString& T : TestIds) TA.Add(MakeShared<FJsonValueString>(T)); Set->SetArrayField(TEXT("tests"), TA); }
-	Set->SetStringField(TEXT("gpuScoreMethod"), TEXT("geomean(test scores); test score = 100*avgFps*clamp(1-cov,0.8,1), median of passes; comparable only within one tier"));
+	Set->SetStringField(TEXT("gpuScoreMethod"), TEXT("geomean(T1-T3 scores); test score = 100*avgFps*clamp(1-cov,0.8,1), median of passes; comparable only within one tier"));
 	Root->SetObjectField(TEXT("settings"), Set);
 }
 
@@ -831,7 +888,7 @@ void ABenchGameMode::FinishRun()
 		Root->SetObjectField(TEXT("sysmon"), Sy);
 	}
 	TArray<TSharedPtr<FJsonValue>> TestArr; TSharedRef<FJsonObject> PerTest = MakeShared<FJsonObject>();
-	double LogSum = 0; bool bStable = true; ResultLines.Reset();
+	double GpuLog = 0; int32 GpuN = 0; bool bStable = true; ResultLines.Reset();
 	for (int32 t = 0; t < TestPassFrames.Num(); ++t)
 	{
 		TArray<FPassStats> Stats; for (auto& F : TestPassFrames[t]) Stats.Add(Compute(F));
@@ -839,26 +896,29 @@ void ABenchGameMode::FinishRun()
 		Idx.Sort([&](int32 a, int32 b){ return Stats[a].Score < Stats[b].Score; });
 		const FPassStats& Med = Stats[Idx[Idx.Num()/2]];
 		const bool bS = Med.Score > 0 && (Stats[Idx.Last()].Score - Stats[Idx[0]].Score) / Med.Score <= 0.03;
-		bStable &= bS; LogSum += FMath::Loge(FMath::Max(1.0, Med.Score));
+		bStable &= bS;
 		const FString Id = TestIds[t];
 		TSharedRef<FJsonObject> T = StatObj(Med); T->SetStringField(TEXT("id"), Id); T->SetStringField(TEXT("name"), TestName(Id)); T->SetBoolField(TEXT("skipped"), false); T->SetBoolField(TEXT("stable"), bS);
 		TArray<TSharedPtr<FJsonValue>> PassArr; for (auto& S : Stats) PassArr.Add(MakeShared<FJsonValueObject>(StatObj(S)));
 		T->SetArrayField(TEXT("passes"), PassArr);
 		if (RtConfigs.IsValidIndex(t) && RtConfigs[t].IsValid()) T->SetObjectField(TEXT("rtConfig"), RtConfigs[t]);
+		if (CpuTiming.IsValidIndex(t) && CpuTiming[t].IsValid()) T->SetObjectField(TEXT("cpu"), CpuTiming[t]);
 		TestArr.Add(MakeShared<FJsonValueObject>(T)); PerTest->SetNumberField(Id, FMath::RoundToDouble(Med.Score));
 		UE_LOG(LogOmaBench, Display, TEXT("OmaBench %s: score=%.0f avgFps=%.1f p1=%.1f"), *Id, Med.Score, Med.AvgFps, Med.P1);
 		ResultLines.Add(FString::Printf(TEXT("%s %-18s %6.0f  %6.1f FPS  1%% %6.1f"), *Id, *TestName(Id).ToUpper(), Med.Score, Med.AvgFps, Med.P1));
+		GpuLog += FMath::Loge(FMath::Max(1.0, Med.Score)); ++GpuN;
 	}
-	const double Gpu = TestPassFrames.Num() ? FMath::Exp(LogSum / TestPassFrames.Num()) : 0.0;
+	const double Gpu = GpuN ? FMath::Exp(GpuLog / GpuN) : 0.0;
 	Root->SetArrayField(TEXT("tests"), TestArr);
-	TSharedRef<FJsonObject> Scores = MakeShared<FJsonObject>(); Scores->SetNumberField(TEXT("gpu"), FMath::RoundToDouble(Gpu)); Scores->SetField(TEXT("cpu"), MakeShared<FJsonValueNull>());
+	TSharedRef<FJsonObject> Scores = MakeShared<FJsonObject>();
+	Scores->SetNumberField(TEXT("gpu"), FMath::RoundToDouble(Gpu)); Scores->SetField(TEXT("cpu"), MakeShared<FJsonValueNull>());
 	Scores->SetObjectField(TEXT("tests"), PerTest); Scores->SetStringField(TEXT("gpuMethod"), TEXT("geomean"));
 	Root->SetObjectField(TEXT("scores"), Scores); Root->SetBoolField(TEXT("stable"), bStable);
 	const bool bOk = WriteJsonAtomic(ResultsPath, Root);
 	WriteProgress(bOk ? TEXT("done") : TEXT("failed"));
 	UE_LOG(LogOmaBench, Display, TEXT("OmaBench done: score=%.0f tests=%d results=%s ok=%d"), Gpu, TestPassFrames.Num(), *ResultsPath, bOk);
 	ExitCode = bOk ? 0 : 1;
-	ResultLines.Insert(FString::Printf(TEXT("GPU SCORE ......... %.0f%s"), Gpu, TestPassFrames.Num() > 1 ? TEXT("  (GEOMEAN)") : TEXT("")), 0);
+	ResultLines.Insert(FString::Printf(TEXT("GPU SCORE ......... %.0f%s"), Gpu, GpuN > 1 ? TEXT("  (GEOMEAN)") : TEXT("")), 0);
 	ResultLines.Add(FString::Printf(TEXT("STABLE ............ %s"), bStable ? TEXT("YES") : TEXT("NO")));
 	ResultLines.Add(FString::Printf(TEXT("RESULTS -> %s"), *FPaths::GetCleanFilename(ResultsPath)));
 }

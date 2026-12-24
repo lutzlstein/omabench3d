@@ -72,16 +72,34 @@ void FSysMon::Sample()
 {
 	FSysSnapshot S;
 	{ FScopeLock L(&Lock); S.CpuHist = Snap.CpuHist; S.GpuHist = Snap.GpuHist; S.Samples = Snap.Samples; }
-	// CPU total from the aggregate /proc/stat line.
+	// CPU total + per-logical-core from /proc/stat (first line is the aggregate).
 	{
-		TArray<FString> T; ReadSmall(TEXT("/proc/stat"), 256).Left(256).ParseIntoArrayWS(T);
-		if (T.Num() >= 8 && T[0] == TEXT("cpu"))
+		TArray<FString> Lines; ReadSmall(TEXT("/proc/stat"), 8192).ParseIntoArrayLines(Lines);
+		TArray<float> Cores; float Busy = -1;
+		for (const FString& Line : Lines)
 		{
-			uint64 V[10] = {}; for (int32 i = 1; i < FMath::Min(T.Num(), 11); ++i) V[i - 1] = FCString::Strtoui64(*T[i], nullptr, 10);
+			if (!Line.StartsWith(TEXT("cpu"))) continue;
+			TArray<FString> T; Line.ParseIntoArrayWS(T);
+			if (T.Num() < 8) continue;
+			uint64 V[8] = {}; for (int32 i = 1; i < 9 && i < T.Num(); ++i) V[i - 1] = FCString::Strtoui64(*T[i], nullptr, 10);
 			const uint64 Idle = V[3] + V[4], Total = V[0] + V[1] + V[2] + V[3] + V[4] + V[5] + V[6] + V[7];
-			if (PrevTotal && Total > PrevTotal) S.CpuUtil = 100.f * (1.f - float(Idle - PrevIdle) / float(Total - PrevTotal));
-			PrevIdle = Idle; PrevTotal = Total;
+			if (T[0] == TEXT("cpu"))
+			{
+				if (PrevTotal && Total > PrevTotal) S.CpuUtil = 100.f * (1.f - float(Idle - PrevIdle) / float(Total - PrevTotal));
+				PrevIdle = Idle; PrevTotal = Total;
+			}
+			else if (T[0].Len() > 3 && T[0][3] >= TCHAR('0') && T[0][3] <= TCHAR('9'))
+			{
+				const int32 Idx = Cores.Num();
+				if (PrevCoreTotal.Num() <= Idx) { PrevCoreTotal.SetNumZeroed(Idx + 1); PrevCoreIdle.SetNumZeroed(Idx + 1); }
+				float U = -1;
+				if (PrevCoreTotal[Idx] && Total > PrevCoreTotal[Idx]) U = 100.f * (1.f - float(Idle - PrevCoreIdle[Idx]) / float(Total - PrevCoreTotal[Idx]));
+				PrevCoreTotal[Idx] = Total; PrevCoreIdle[Idx] = Idle;
+				Cores.Add(U < 0 ? 0.f : U);
+				if (U > Busy) Busy = U;
+			}
 		}
+		S.PerCore = MoveTemp(Cores); S.CpuBusiest = Busy;
 	}
 	if (!CpuTempPath.IsEmpty()) { const double t = ReadNum(CpuTempPath); if (t > 0) S.CpuTempC = t / 1000.0; }
 	if (FreqPaths.Num()) { double Sum = 0; int32 N = 0; for (const FString& P : FreqPaths) { const double f = ReadNum(P); if (f > 0) { Sum += f; ++N; } } if (N) S.CpuMHz = Sum / N / 1000.0; }

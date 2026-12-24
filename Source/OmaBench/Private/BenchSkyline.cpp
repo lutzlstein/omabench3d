@@ -217,10 +217,12 @@ void ABenchGameMode::UpdateSkyline(double T)
 	const FVector P0 = Key(k - 1), P1 = Key(k), P2 = Key(k + 1), P3 = Key(k + 2);
 	const double u2 = u * u, u3 = u2 * u;
 	const FVector Pos = 0.5 * ((2 * P1) + (-P0 + P2) * u + (2 * P0 - 5 * P1 + 4 * P2 - P3) * u2 + (-P0 + 3 * P1 - 3 * P2 + P3) * u3);
-	const FVector Canyon(0, -14000, RoofTop - 11000);
-	const FVector Early = FMath::Lerp(Pad + FVector(-600, 0, 250), HP + FVector(0, 0, 120), OmaBench::Smooth((T - 4) / 14));
+	const FVector Canyon(0, -14000, RoofTop - 7000);
+	// Hold on the pad until the spinner is close (inside ~50 m at 13 s), then follow it down. Tracking it from 4 s
+	// aimed the camera at a speck 150 m out, i.e. at the neighbouring tower's blank wall and the sky.
+	const FVector Early = FMath::Lerp(Pad + FVector(-600, 0, 250), HP + FVector(0, 0, 120), OmaBench::Smooth((T - 13) / 6));
 	const FVector Look = FMath::Lerp(Early, Canyon, OmaBench::Smooth((T - 38) / 14));
-	FRotator R = (Look - Pos).Rotation(); R.Roll = 3.f * FMath::Sin(T * 0.21);
+	const FRotator R = (Look - Pos).Rotation();
 	Camera->SetActorLocationAndRotation(Pos, R);
 	if (APlayerController* PC = GetWorld()->GetFirstPlayerController()) if (PC->GetViewTarget() != Camera) PC->SetViewTarget(Camera);
 }
