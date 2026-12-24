@@ -1,6 +1,6 @@
-"""CC0 kit: builds the T2/T3 vehicles and props from public-domain (CC0 1.0) source assets
-(Poly Haven models, ambientCG materials, OpenGameArt vehicles; see art/THIRD_PARTY.md), keeping the
-mesh names/slots the game already binds. Sources are fetched by tools/fetch-cc0.sh into art/cc0/src.
+"""CC0 kit: finishes the T2/T3 rooftop props and market stalls with public-domain (CC0 1.0) source assets
+(Poly Haven models, ambientCG materials; see art/THIRD_PARTY.md) on top of the generated models, keeping
+the mesh names/slots the game already binds. Sources are fetched by tools/fetch-cc0.sh into art/cc0/src.
 Slots named X_<material> keep their own CC0 textures (assigned in UE by Scripts/make_cc0_materials.py,
 listed in art/export/cc0_slots.json); classic slots (Paint/Glass/Emit*/...) are still bound at runtime.
 Run: blender -b --python cc0_kit.py"""
@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bpy, bmesh
 from mathutils import Matrix, Vector
 from omab_lib import reset, mat, box, cyl, bake, export, EXPORT
+from surf_lib import *
 import rooftop, market
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "cc0", "src"))
@@ -105,8 +106,18 @@ def proc(o, slot):
             l[uv].uv = (co.y, co.z) if nx >= ny and nx >= nz else ((co.x, co.z) if ny >= nz else (co.x, co.y))
     bm.to_mesh(o.data); bm.free(); return o
 
+def thin(o, ratio):
+    """Collapse-decimate one object in place."""
+    bpy.context.view_layer.objects.active = o; o.data = o.data.copy() if o.data.users > 1 else o.data
+    md = o.modifiers.new("dec", "DECIMATE"); md.ratio = ratio; md.use_collapse_triangulate = True; bpy.ops.object.modifier_apply(modifier="dec")
+
 def join(objs, name, decimate=None, smooth_deg=None):
     """Join keeping each part's UVs + materials; optional decimate ratio (LOD0 budget); origin stays at 0."""
+    if isinstance(decimate, dict):      # {slot prefix: ratio}: thin out scanned props, leave the modelled parts alone
+        for o in objs:
+            k = next((v for p, v in decimate.items() if o.data.materials and o.data.materials[0].name.startswith(p)), None)
+            if k: thin(o, k)
+        decimate = None
     bpy.ops.object.select_all(action="DESELECT")
     for o in objs:
         o.select_set(True)
@@ -135,128 +146,66 @@ def remap(o, m):
         if k in m: o.data.materials[i] = xmat(m[k]) if m[k].startswith("X_") else mat(m[k])
     return o
 
-# ---------------------------------------------------------------- vehicles (OpenGameArt, CC0)
-RGS = os.path.join(ROOT, "oga", "rgs", "Free Low Poly Vehicles Pack by Rgsdev")
-def vehicle(src, name, police=False, length=None):
-    """RGS low-poly car turned flyer: wheels -> glowing lift rings in the wheel arches, nose to +X,
-    slots mapped to the game's livery/light slots."""
-    before = set(bpy.data.objects); bpy.ops.import_scene.fbx(filepath=os.path.join(RGS, src, src + ".fbx"))
-    new = [o for o in bpy.data.objects if o not in before]; bpy.context.view_layer.update()
-    wheels = [o.matrix_world.translation.copy() for o in new if "wheel" in o.name]
-    body = [o for o in new if o.type == "MESH" and "wheel" not in o.name]
-    for o in new:
-        if o not in body: bpy.data.objects.remove(o)
-    for o in body: mw = o.matrix_world.copy(); o.parent = None; o.matrix_world = mw
-    m = {"body black": "Dark", "body white": "Paint", "body dark yellow": "Paint", "windows": "Glass", "headlights": "EmitWhite",
-         "rear lights": "EmitAmber" if police else "EmitRed", "flashers siren red": "EmitRed", "flashers siren blue": "EmitBlue"}
-    for o in body:
-        for i, ms in enumerate(o.material_slots):
-            k = ms.material.name.split(".")[0].lower() if ms.material else ""
-            k = next((kk for kk in m if k.endswith(kk)), None)
-            o.data.materials[i] = mat(m[k]) if k else mat("Paint" if "body" in (ms.material.name.lower() if ms.material else "") else "Dark")
-    parts = list(body)
-    for w in wheels:   # dark arch liner + lift ring where the wheel was
-        parts.append(proc(cyl("arch", "Dark", .36, .26, loc=(w.x * .97, w.y, w.z + .05), rot=(0, math.pi / 2, 0), seg=20), "Dark"))
-        parts.append(cyl("lift", "EmitBlue" if police else "EmitAmber", .3, .03, loc=(w.x * .9, w.y, .12), seg=20))
-    xf(parts, rz=90)
-    ground(parts); xf(parts, (0, 0, .15))
-    if length:
-        mn, mx = bounds(parts); xf(parts, s=length / (mx.x - mn.x))
-    o = join(parts, name)
-    for p in o.data.polygons: p.use_smooth = False
-    return o
-
-# ---------------------------------------------------------------- rooftop (T2)
+# ---------------------------------------------------------------- rooftop (T2): modelled in rooftop.py, dressed here
 def hvac():
-    rust = acg("Metal041B"); plates = acg("MetalPlates006")
-    parts = [proc(box("skid", "Dark", (3.5, 2.1, .16), loc=(0, 0, .08), bevel=.02), plates)]
-    for i, (x, rot, which) in enumerate(((-.9, 0, None), (.9, 0, "rusted"), (-.9, 180, "rusted"), (.9, 180, None))):
+    parts = [rooftop.hvac_base()]
+    for i, (y, which) in enumerate(((-.46, None), (.46, "rusted"))):      # two condensers, bolted to the frame, fans facing -X
         u = ph("exterior_aircon_unit", only=["exterior_aircon_unit_rusted"] if which else ["exterior_aircon_unit"], skip=() if which else ("rusted",))
-        ground(u); mn, mx = bounds(u)
-        xf(u, (0, -(mx.y - mn.y) / 2 - .02, 0)); xf(u, (x, 0, .16), rz=rot)
-        parts += u
-    d = ph("modular_airduct_rectangular_01", only=["modular_airduct_rectangular_01_bend_01"]); ground(d); xf(d, (1.9, .6, 0), rz=90)
-    parts += d
-    return join(parts, "SM_HVAC", decimate=.5)
+        cut_below(u, .0); ground(u); xf(u, (-1.32, y, .285), rz=-90, s=1.06); parts += u
+    return join(parts, "SM_HVAC", decimate={"X_exterior": .4})
 
-def railing():
-    f = ph("modular_chainlink_fence", only=["modular_chainlink_fence"], skip=("door", "corner", "bracket", "start", "end", "double", "post"))
-    ground(f); mn, mx = bounds(f)
-    if (mx.y - mn.y) > (mx.x - mn.x): xf(f, rz=90)
-    mn, mx = bounds(f); xf(f, sv=(4.0 / (mx.x - mn.x), 1, 1.2 / (mx.z - mn.z)))
-    ground(f)
-    p = ph("modular_chainlink_fence", only=["modular_chainlink_fence_post"], skip=("bracket", "middle")); ground(p)
-    mn, mx = bounds(p); xf(p, sv=(1, 1, 1.25 / (mx.z - mn.z))); xf(p, (-2.0, 0, 0))
-    return join(f + p, "SM_Railing")
+def cut_below(objs, z):
+    """Drop everything under z (the wall-mount pipe tails that made the units look like they stood on sticks)."""
+    bpy.context.view_layer.update()
+    for o in objs:
+        bm = bmesh.new(); bm.from_mesh(o.data); M = o.matrix_world
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if (M @ v.co).z < z], context="VERTS"); bm.to_mesh(o.data); bm.free()
 
 def antenna():
-    rust = acg("Metal041B"); plates = acg("MetalPlates006")
-    o = rooftop.antenna(); remap(o, {"Chrome": rust, "Paint": plates, "Dark": plates})
-    parts = [o]
-    cam = ph("security_camera_01"); ground(cam); xf(cam, (0, -.25, 6.0), rz=200); parts += cam
-    for z, r in ((3.2, 0), (3.2, 180)):
-        sl = ph("security_light"); ground(sl); xf(sl, (0, .2, z), rz=r); parts += sl
-    return join(parts, "SM_Antenna", decimate=.5)
+    parts = [rooftop.antenna()]
+    cam = ph("security_camera_01"); ground(cam); xf(cam, (0, -.34, 4.0), rz=200); parts += cam
+    sl = ph("security_light"); ground(sl); xf(sl, (0, .38, 3.2)); parts += sl
+    return join(parts, "SM_Antenna", decimate={"X_security": .4})
 
 def tank():
-    o = rooftop.tank(); remap(o, {"Paint": acg("PaintedMetal006"), "Dark": acg("Metal041B"), "Chrome": acg("Metal041B")})
-    parts = [o]
-    for i, (x, y) in enumerate(((2.6, -1.4), (2.9, -.7), (2.5, 1.3))):
-        b = ph("barrel_03" if i < 2 else "propane_tank"); ground(b); xf(b, (x, y, 0), rz=i * 37, s=1.0 if i < 2 else 2.2); parts += b
+    parts = [rooftop.tank()]
+    for i, (x, y) in enumerate(((2.55, -1.35), (2.75, -.68), (2.55, 1.3))):
+        b = ph("barrel_03" if i < 2 else "propane_tank"); ground(b); xf(b, (x, y, 0), rz=i * 37, s=1.0 if i < 2 else 2.0); parts += b
     return join(parts, "SM_WaterTank")
-
-def helipad():
-    o = rooftop.helipad(); return remap(o, {"Dark": acg("Concrete034", .25), "Chrome": acg("MetalPlates006")})
 
 # ---------------------------------------------------------------- market (T3)
 def stall(seed):
-    rng = random.Random(seed); w = rng.choice((2.4, 3.0, 3.6)); d = 1.6
-    rust, corr = acg("Metal041B"), acg("CorrugatedSteel007A")
-    parts = []
-    sh = ph("rollershutter_window_01", only=["rollershutter_window_01_graffiti" if seed % 2 else "rollershutter_window_01"], skip=() if seed % 2 else ("graffiti",))
+    """Three trades sharing one frame: 3 = noodle bar, 8 = salvage electronics, 15 = produce and drinks.
+    ~20-25k tris LOD0 (34 stalls line the street)."""
+    kind = {3: "food", 8: "tech", 15: "fruit"}[seed]; rng = random.Random(seed); w, d = {3: 2.6, 8: 2.5, 15: 2.6}[seed], 1.6; hw = w / 2
+    o = market.stall_frame(w, d, kind) + {"food": market.food_dressing, "tech": market.tech_dressing, "fruit": market.produce_dressing}[kind](w, d, rng)
+    o += market.rune_board(rng, {3: .55, 8: 0, 15: -.1}[seed], -d / 2 - .16, 2.02 if seed != 3 else 1.60)
+    parts = [bake(o, "stall")]
+    g = seed % 2; sh = ph("rollershutter_window_01", only=["rollershutter_window_01_graffiti" if g else "rollershutter_window_01"], skip=() if g else ("graffiti",))
     ground(sh); mn, mx = bounds(sh)
     if (mx.y - mn.y) > (mx.x - mn.x): xf(sh, rz=90); mn, mx = bounds(sh)
-    xf(sh, sv=(w / (mx.x - mn.x), 1, 2.5 / (mx.z - mn.z))); ground(sh); xf(sh, (0, d / 2, 0)); parts += sh
-    cr = ph("wooden_crate_02"); ground(cr); mn, mx = bounds(cr); xf(cr, sv=(min(1.0, w / 2.6), 1.1, 1.6)); ground(cr); xf(cr, (0, -d / 2 + .35, 0)); parts += cr
-    for sx in (-1, 1): parts.append(proc(cyl(f"post{sx}", "Chrome", .04, 2.6, loc=(sx * (w / 2 - .05), -d / 2 + .05, 1.3), seg=10), rust))
-    parts.append(proc(box("awning", "Paint", (w + .4, d + .6, .03), loc=(0, -.1, 2.55), rot=(.18, 0, 0)), corr))
-    parts.append(box("valance", "Paint", (w + .42, .03, .16), loc=(0, -d / 2 - .38, 2.42)))            # livery strip (tinted per stall)
-    props = ["plastic_crate_01", "plastic_crate_03", "cardboard_box_01", "cardboard_box_01", "trashbag"]
-    for i in range(rng.randint(3, 5)):
-        p = ph(props[rng.randrange(len(props))]); ground(p)
-        side = rng.choice((-1, 1)); xf(p, (side * rng.uniform(w / 2 - .5, w / 2 + .15), rng.uniform(-.1, .5), 0), rz=rng.uniform(0, 360)); parts += p
-    if seed == 15:   # street "vending" cabinet next to the stall (CC0 utility cabinet)
-        v = ph("utility_box_02"); ground(v); xf(v, (w / 2 + .55, .1, 0), rz=180); parts += v
-    if seed == 8:
-        t = ph("metal_trash_can", skip=("rust",)); ground(t); xf(t, (-w / 2 - .6, .2, 0), rz=90, s=.7); parts += t
-    c = ph("modular_electric_cables", only=["cable_straight_long"]); ground(c); mn, mx = bounds(c)
-    if (mx.y - mn.y) > (mx.x - mn.x): xf(c, rz=90); mn, mx = bounds(c)
-    xf(c, sv=((w + .4) / (mx.x - mn.x), 1, 1)); ground(c); xf(c, (0, -d / 2 - .3, 2.3)); parts += c
-    parts.append(cyl("lampw", "Dark", .01, .4, loc=(0, -.2, 2.25), seg=6))
-    parts.append(cyl("lamp", "EmitAmber", .09, .12, loc=(0, -.2, 2.0), seg=14))
-    parts += market.runes_face("pl", "EmitGlyph", 3, .28, rng, origin=(-.4, 2.15), y=-d / 2 - .02)
-    for p in parts:
-        if not p.data.uv_layers: proc(p, p.material_slots[0].material.name.split(".")[0])
-    return join(parts, f"SM_Stall{seed}", decimate=.35)   # ~20-30k tris LOD0 (34 stalls line the street)
-
-def vent():
-    m = ph("water_manhole_cover"); ground(m); xf(m, s=1.4)
-    return join(m, "SM_Vent")
-
-def overpass():
-    o = market.overpass(); return remap(o, {"Dark": acg("Concrete034", .25), "Paint": acg("Concrete034", .25)})
+    xf(sh, sv=(w / (mx.x - mn.x), 1, 2.62 / (mx.z - mn.z))); ground(sh); mn, mx = bounds(sh); xf(sh, (0, d / 2 + (mx.y - mn.y) / 2, 0)); parts += sh
+    def put(aid, x, y, z=0.0, rz=0.0, s=1.0, **k):
+        p = ph(aid, **k); ground(p); xf(p, (x, y, z), rz=rz, s=s); parts.extend(p)
+    if kind == "food":
+        put("plastic_crate_01", hw + .02, .30, rz=8); put("plastic_crate_01", hw + .03, .29, .265, rz=-4); put("trashbag", -hw - .06, .42, rz=40, s=.9)
+    elif kind == "tech":
+        put("metal_trash_can", -hw - .38, .38, rz=90, s=.8, skip=("rust",)); put("cardboard_box_01", hw + .0, .34, rz=84); put("cardboard_box_01", hw - .01, .33, .34, rz=100, s=.85); put("plastic_crate_03", -hw + .1, -1.0, rz=12)
+    else:
+        put("utility_box_02", hw + .50, .30, rz=180); put("plastic_crate_03", -hw - .04, -.35, rz=85); put("plastic_crate_01", -hw - .03, -.34, .27, rz=95); put("wooden_crate_02", -hw + .75, -1.0, rz=2, s=.62); put("cardboard_box_01", hw - .25, -1.02, rz=10, s=.9)
+    return join(parts, f"SM_Stall{seed}", decimate={"X_cardboard": .06, "X_plastic": .10, "X_metal": .30, "X_trash": .5, "X_utility": .4, "X_wooden": .5})
 
 def world_surfaces():
     """Tiling CC0 surfaces the game puts on its procedural boxes (roof slab, parapets, pillars)."""
     for a in ("Concrete034", "Asphalt031", "MetalPlates006", "Metal041B", "PaintedMetal006", "CorrugatedSteel007A"): acg(a)
 
+ALL = {"SM_HVAC": hvac, "SM_Antenna": antenna, "SM_WaterTank": tank, "SM_Helipad": rooftop.helipad, "SM_Railing": rooftop.railing,
+       "SM_Vent": market.vent, "SM_Overpass": market.overpass, **{f"SM_Stall{sd}": (lambda sd=sd: stall(sd)) for sd in (3, 8, 15)}}
+
 if __name__ == "__main__":
-    for nm, fn in (("SM_Spinner", lambda: vehicle("Police Sports", "SM_Spinner", True, 5.6)), ("SM_CarA", lambda: vehicle("Sedan", "SM_CarA", False, 4.8)),
-                   ("SM_CarB", lambda: vehicle("Van", "SM_CarB", False, 6.0)), ("SM_HVAC", hvac), ("SM_Railing", railing), ("SM_Antenna", antenna),
-                   ("SM_WaterTank", tank), ("SM_Helipad", helipad), ("SM_Vent", vent), ("SM_Overpass", overpass)):
-        reset(); o = fn(); export(o, nm)
-    for sd in (3, 8, 15):
-        reset(); export(stall(sd), f"SM_Stall{sd}")
-    world_surfaces()
-    json.dump(SLOTS, open(os.path.join(EXPORT, "cc0_slots.json"), "w"), indent=1, sort_keys=True)
-    print("OMAB_CC0_DONE", len(SLOTS), "slots")
+    pick = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []     # optional: rebuild only these meshes
+    for nm, fn in ALL.items():
+        if not pick or nm in pick: reset(); export(fn(), nm)
+    if not pick:
+        world_surfaces(); json.dump(SLOTS, open(os.path.join(EXPORT, "cc0_slots.json"), "w"), indent=1, sort_keys=True)
+        print("OMAB_CC0_DONE", len(SLOTS), "slots")

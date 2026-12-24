@@ -110,7 +110,8 @@ for a, tile, wet in (("Concrete034", .35, 1.0), ("Asphalt031", .3, 1.0), ("Metal
     if v: mic("MIW_" + a, M_WORLD, v, tile, wet)
 
 # ---- assign to meshes + LODs
-HEAVY = ("SM_HVAC", "SM_Antenna", "SM_WaterTank", "SM_Stall", "SM_Vent", "SM_Railing", "SM_Billboard", "SM_Sign")
+HEAVY = ("SM_HVAC", "SM_Antenna", "SM_WaterTank", "SM_Stall", "SM_Vent", "SM_Railing", "SM_Billboard", "SM_Sign",
+         "SM_Spinner", "SM_Car", "SM_Overpass", "SM_Helipad", "SM_Drone")   # vehicles are instanced by the thousand
 n_assigned = 0
 for p in EAL.list_assets(MESH, recursive=False):
     sm = EAL.load_asset(p)
