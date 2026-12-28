@@ -27,8 +27,8 @@ settings_filter='with_entries(select(
   or .key=="passes" and (.value|type)=="number" and .value>=1 and .value<=5))'
 # Pinned, reviewed release asset + its expected digest (hardcoded; never fetched from the release).
 # Bump both together in a plugin commit when shipping a new app release.
-release_tag="v0.4.0"
-release_sha256="f296c0b48895122795f6f59e688476fc45aa8ee5c9569ec7f91b88a60d76bcd2"
+release_tag="v0.5.0"
+release_sha256="431f428568db61cf3a70032ac7aeea9b49854d466303076a4a592d73d491df58"
 release_url="${OMABENCH3D_RELEASE_URL:-https://github.com/lutzlstein/omabench3d/releases/download/$release_tag/omabench3d-linux-x86_64.tar.zst}"
 
 # "auto" (default): the app installed by install-app, else a local dev build.
