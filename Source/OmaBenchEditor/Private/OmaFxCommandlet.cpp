@@ -132,8 +132,17 @@ struct FSysBuilder
 		FNiagaraExt_StackItemReference R(Sys, E); FNiagaraExt_EmitterData D; U::GetEmitterData(R, D, *C);
 		D.PropertyValues = Merge(D.PropertyValues, Frag); U::SetEmitterData(R, D, *C); Flush(TEXT("emitter data"));
 	}
+	// Further calls go to a new emitter of the same system (layered effects). Seeds differ per emitter.
+	void Next(UNiagaraEmitter* Tpl, const TCHAR* Name, int32 Seed)
+	{
+		FNiagaraExt_EmitterTopology Topo; U::AddEmitter(Tpl, FName(Name), Topo, *C); E = FName(Name); Flush(FString::Printf(TEXT("add emitter %s"), Name));
+		Emitter(FString::Printf(TEXT("{\"RandomSeed\":%d}"), Seed)); Log += FString::Printf(TEXT("-- %s\n"), Name);
+	}
 	void Renderer(TSubclassOf<UNiagaraRendererProperties> Cls, const FString& Frag)
 	{
+		FNiagaraExt_StackItemReference R0(Sys, E); R0.RendererIndex = 0;
+		FNiagaraExt_RendererData D0; U::GetRendererData(R0, D0, *C);
+		if (!C->HasErrors()) { U::RemoveRenderer(R0, *C); Flush(TEXT("remove default renderer")); } else C->Errors.Reset();
 		FNiagaraExt_RendererRef RR; U::AddRenderer(FNiagaraExt_StackItemReference(Sys, E), Cls, RR, *C); Flush(TEXT("add renderer"));
 		FNiagaraExt_StackItemReference R(Sys, E); R.RendererIndex = RR.RendererIndex;
 		FNiagaraExt_RendererData D; U::GetRendererData(R, D, *C); D.PropertyValues = Merge(D.PropertyValues, Frag); U::SetRendererData(R, D, *C); Flush(TEXT("renderer data"));
@@ -163,6 +172,7 @@ const TCHAR* Sprite(const TCHAR* Mat, bool bVel, bool bSort = false, float MinCa
 
 int32 UOmaFxCommandlet::Main(const FString& Params)
 {
+	U::ResetPropertyProvider();
 	UNiagaraEmitter* Tpl = LoadObject<UNiagaraEmitter>(nullptr, TEXT("/Niagara/DefaultAssets/Templates/Emitters/Minimal.Minimal"));
 	if (!Tpl) { UE_LOG(LogOmaFx, Error, TEXT("Minimal emitter template missing")); return 1; }
 	int32 TotalErr = 0; FString Report;
@@ -185,6 +195,7 @@ int32 UOmaFxCommandlet::Main(const FString& Params)
 		if (Name == TEXT("NS_Splash")) UF(TEXT("SplashRate"), 120000.f);
 		if (Name == TEXT("NS_Steam")) UF(TEXT("SteamRate"), 600.f);
 		if (Name == TEXT("NS_Smoke")) UF(TEXT("SmokeRate"), 300.f);
+		if (Name == TEXT("NS_Drips")) { UF(TEXT("DripRate"), 240.f); UF(TEXT("SpanX"), 3200.f); UF(TEXT("SpanY"), 4.f); UF(TEXT("Fall"), 800.f); }
 		B.Flush(TEXT("user vars"));
 		Fn(B);
 		Sys->RequestCompile(false); Sys->WaitForCompilationComplete();
@@ -193,113 +204,133 @@ int32 UOmaFxCommandlet::Main(const FString& Params)
 		TotalErr += B.Errors; Report += TEXT("== ") + Name + TEXT("\n") + B.Log;
 	};
 
-	// Rain: ~550k live streaks in a 60 x 60 x 30 m box around the camera; die on depth-buffer collision.
-	Build(TEXT("NS_Rain"), 101, [](FSysBuilder& B) {
-		B.Emitter(Bounds(4000, 4000, -1500, 3500));
-		FName Sr = B.Add(TEXT("EU"), TEXT("SpawnRate")); B.Set(TEXT("EU"), Sr, TEXT("SpawnRate"), TEXT("@User.RainRate"));
-		FName In = TEXT("InitializeParticle");
-		B.Set(TEXT("PS"), In, TEXT("Lifetime"), TEXT("1.4"));
-		B.Set(TEXT("PS"), In, TEXT("Color Mode"), TEXT("Direct Set"));
-		B.Set(TEXT("PS"), In, TEXT("Color"), TEXT("0.8,0.86,1.0,0.6"));
-		B.Set(TEXT("PS"), In, TEXT("Sprite Size Mode"), TEXT("Non-Uniform"));
-		B.Set(TEXT("PS"), In, TEXT("Sprite Size"), TEXT("1.6,70"));
-		FName Sh = B.Add(TEXT("PS"), TEXT("Shape"));
-		B.Set(TEXT("PS"), Sh, TEXT("Shape Primitive"), TEXT("Box"));
-		B.Set(TEXT("PS"), Sh, TEXT("Box Size"), TEXT("6000,6000,3000"));
-		B.Set(TEXT("PS"), Sh, TEXT("Offset Mode"), TEXT("Default"));
-		B.Set(TEXT("PS"), Sh, TEXT("Offset"), TEXT("0,0,1500"));
-		FName Av = B.Add(TEXT("PS"), TEXT("AddVelocity")); B.Set(TEXT("PS"), Av, TEXT("Velocity"), TEXT("140,60,-2600"));
-		FName Gr = B.Add(TEXT("PU"), TEXT("Gravity"));
-		FName So = B.Add(TEXT("PU"), TEXT("Solve"));
-		FName Co = B.Add(TEXT("PU"), TEXT("Collision"));
-		B.Set(TEXT("PU"), Co, TEXT("KillOnCollision"), TEXT("true")); B.Set(TEXT("PU"), Co, TEXT("Kill On Collision"), TEXT("true"));
-		B.Renderer(UNiagaraSpriteRendererProperties::StaticClass(), Sprite(TEXT("/Game/OmaBench/Materials/M_FxRain.M_FxRain"), true));
-		(void)Gr; (void)So;
-	});
-	// Splashes: short-lived crowns on the street plane around the camera (~70k live), bounce off depth.
-	Build(TEXT("NS_Splash"), 202, [](FSysBuilder& B) {
-		B.Emitter(Bounds(4000, 4000, -400, 400));
-		FName Sr = B.Add(TEXT("EU"), TEXT("SpawnRate")); B.Set(TEXT("EU"), Sr, TEXT("SpawnRate"), TEXT("@User.SplashRate"));
-		FName In = TEXT("InitializeParticle");
-		B.Set(TEXT("PS"), In, TEXT("Lifetime"), TEXT("0.35"));
-		B.Set(TEXT("PS"), In, TEXT("Color Mode"), TEXT("Direct Set"));
-		B.Set(TEXT("PS"), In, TEXT("Color"), TEXT("0.7,0.78,0.9,0.7"));
-		B.Set(TEXT("PS"), In, TEXT("Sprite Size Mode"), TEXT("Uniform"));
-		B.Set(TEXT("PS"), In, TEXT("Uniform Sprite Size"), TEXT("2.2"));
-		FName Sh = B.Add(TEXT("PS"), TEXT("Shape"));
-		B.Set(TEXT("PS"), Sh, TEXT("Shape Primitive"), TEXT("Box"));
-		B.Set(TEXT("PS"), Sh, TEXT("Box Size"), TEXT("5000,5000,2"));
-		B.Set(TEXT("PS"), Sh, TEXT("Offset Mode"), TEXT("Default"));
-		B.Set(TEXT("PS"), Sh, TEXT("Offset"), TEXT("=float3(0, 0, 4 - Engine.Owner.Position.z)"));
-		FName Cn = B.Add(TEXT("PS"), TEXT("Cone")); B.Set(TEXT("PS"), Cn, TEXT("Cone Angle"), TEXT("35")); B.Set(TEXT("PS"), Cn, TEXT("Velocity Strength"), TEXT("260"));
+	// Shared pieces. Wind is one slow gust curve, so rain, steam and fog lean together; it is a function of
+	// Engine.Time only, so every run sees the same gusts.
+	const FString Gust = TEXT("(sin(Engine.Time * 0.55) + 0.5 * sin(Engine.Time * 1.37 + 1.3))");
+	auto Rate = [](FSysBuilder& B, const FString& V) { FName M = B.Add(TEXT("EU"), TEXT("SpawnRate")); B.Set(TEXT("EU"), M, TEXT("SpawnRate"), V); };
+	auto Init = [](FSysBuilder& B, const TCHAR* Life0, const TCHAR* Life1, const TCHAR* Color)
+	{
+		const FName In = TEXT("InitializeParticle");
+		B.Set(TEXT("PS"), In, TEXT("Lifetime Mode"), TEXT("Random")); B.Set(TEXT("PS"), In, TEXT("Lifetime Min"), Life0); B.Set(TEXT("PS"), In, TEXT("Lifetime Max"), Life1);
+		B.Set(TEXT("PS"), In, TEXT("Color Mode"), TEXT("Direct Set")); B.Set(TEXT("PS"), In, TEXT("Color"), Color);
+	};
+	auto Size = [](FSysBuilder& B, const TCHAR* Min, const TCHAR* Max)   // one number = square sprites, "w,h" = stretched
+	{
+		const FName In = TEXT("InitializeParticle"); const bool b2 = FString(Min).Contains(TEXT(","));
+		B.Set(TEXT("PS"), In, TEXT("Sprite Size Mode"), b2 ? TEXT("Random Non-Uniform") : TEXT("Random Uniform"));
+		B.Set(TEXT("PS"), In, b2 ? TEXT("Sprite Size Min") : TEXT("Uniform Sprite Size Min"), Min); B.Set(TEXT("PS"), In, b2 ? TEXT("Sprite Size Max") : TEXT("Uniform Sprite Size Max"), Max);
+	};
+	auto Spin = [](FSysBuilder& B) { B.Set(TEXT("PS"), TEXT("InitializeParticle"), TEXT("Sprite Rotation Mode"), TEXT("Random")); };
+	auto Box = [](FSysBuilder& B, const TCHAR* Dim, const TCHAR* Offset)
+	{
+		FName M = B.Add(TEXT("PS"), TEXT("Shape")); B.Set(TEXT("PS"), M, TEXT("Shape Primitive"), TEXT("Box")); B.Set(TEXT("PS"), M, TEXT("Box Size"), Dim);
+		B.Set(TEXT("PS"), M, TEXT("Offset Mode"), TEXT("Default")); B.Set(TEXT("PS"), M, TEXT("Offset"), Offset);
+	};
+	auto Ball = [](FSysBuilder& B, const TCHAR* R) { FName M = B.Add(TEXT("PS"), TEXT("Shape")); B.Set(TEXT("PS"), M, TEXT("Shape Primitive"), TEXT("Sphere")); B.Set(TEXT("PS"), M, TEXT("Sphere Radius"), R); };
+	auto Cone = [](FSysBuilder& B, const TCHAR* Angle, const TCHAR* Speed, const TCHAR* Axis = nullptr)
+	{
+		FName M = B.Add(TEXT("PS"), TEXT("Cone")); B.Set(TEXT("PS"), M, TEXT("Cone Angle"), Angle); B.Set(TEXT("PS"), M, TEXT("Velocity Strength"), Speed);
+		if (Axis) B.Set(TEXT("PS"), M, TEXT("Cone Axis"), Axis);
+	};
+	auto Force = [](FSysBuilder& B, const FString& Acc) { FName M = B.Add(TEXT("PU"), TEXT("Gravity")); B.Set(TEXT("PU"), M, TEXT("Gravity"), Acc); };
+	auto Drag = [](FSysBuilder& B, const TCHAR* D) { FName M = B.Add(TEXT("PU"), TEXT("Drag")); B.Set(TEXT("PU"), M, TEXT("Drag"), D); };
+	auto Curl = [](FSysBuilder& B, const TCHAR* S, const TCHAR* F) { FName M = B.Add(TEXT("PU"), TEXT("Curl")); B.Set(TEXT("PU"), M, TEXT("Noise Strength"), S); B.Set(TEXT("PU"), M, TEXT("Noise Frequency"), F); };
+	auto Alpha = [](FSysBuilder& B, const FString& X) { FName M = B.Add(TEXT("PU"), TEXT("ScaleColor")); B.Set(TEXT("PU"), M, TEXT("Scale Alpha"), X); };
+	auto Grow = [](FSysBuilder& B, const TCHAR* X) { FName M = B.Add(TEXT("PU"), TEXT("ScaleSize")); B.Set(TEXT("PU"), M, TEXT("Scale Sprite Size Mode"), TEXT("Uniform")); B.Set(TEXT("PU"), M, TEXT("Uniform Scale Factor"), X); };
+	auto Draw = [](FSysBuilder& B, const TCHAR* Mat, bool bVel, bool bSort = false, float MinCam = 0.f)
+	{ B.Renderer(UNiagaraSpriteRendererProperties::StaticClass(), Sprite(*FString::Printf(TEXT("/Game/OmaBench/Materials/%s.%s"), Mat, Mat), bVel, bSort, MinCam)); };
+	// Dry street: under the two overpass decks and the stall awnings along both kerbs. Masked particles still
+	// simulate, so the compute load does not depend on it.
+	const FString Dry = TEXT("((abs(Particles.Position.x) < 1600 && (abs(Particles.Position.y - 2500) < 380 || abs(Particles.Position.y - 5600) < 380)) || (abs(Particles.Position.x) > 1040 && abs(Particles.Position.x) < 1320 && Particles.Position.y > 650 && Particles.Position.y < 8450 && abs(Particles.Position.y - 6000) > 300))");
+
+	// Rain: ~500k live streaks of mixed size and speed in a 60 x 60 x 30 m box ahead of the camera, killed by depth-buffer
+	// collision, plus faint falling sheets that give the shower depth. Both lean with the gusts.
+	Build(TEXT("NS_Rain"), 101, [&](FSysBuilder& B) {
+		B.Emitter(Bounds(4500, 4500, -1500, 3500));
+		Rate(B, TEXT("=User.RainRate * 0.9985")); Init(B, TEXT("1.1"), TEXT("1.5"), TEXT("0.80,0.87,1.0,0.75")); Size(B, TEXT("0.8,34"), TEXT("2.0,92"));
+		Box(B, TEXT("6000,6000,3000"), TEXT("0,0,1500"));
+		FName Av = B.Add(TEXT("PS"), TEXT("AddVelocity"));   // the spawn position picks each drop's speed (repeatable, no extra random draw)
+		B.Set(TEXT("PS"), Av, TEXT("Velocity"), TEXT("=float3(190 + 130 * ") + Gust + TEXT(", 80 + 60 * ") + Gust + TEXT(", -2200 - 900 * frac(Particles.Position.x * 0.0137 + Particles.Position.y * 0.0071))"));
 		B.Add(TEXT("PU"), TEXT("Gravity")); B.Add(TEXT("PU"), TEXT("Solve"));
-		FName Co = B.Add(TEXT("PU"), TEXT("Collision")); B.Set(TEXT("PU"), Co, TEXT("Restitution"), TEXT("0.3"));
-		// Shelter mask: no splashes where the rain cannot reach the street (under the two overpass decks and the
-		// stall awnings along both kerbs); the particles still simulate, so the compute load is unchanged.
-		FName Sc = B.Add(TEXT("PU"), TEXT("ScaleColor"));
-		B.Set(TEXT("PU"), Sc, TEXT("Scale Alpha"), TEXT("=((abs(Particles.Position.x) < 1600 && (abs(Particles.Position.y - 2500) < 380 || abs(Particles.Position.y - 5600) < 380)) || (abs(Particles.Position.x) > 1040 && abs(Particles.Position.x) < 1320 && Particles.Position.y > 650 && Particles.Position.y < 8450 && abs(Particles.Position.y - 6000) > 300)) ? 0.0 : 1.0"));
-		B.Renderer(UNiagaraSpriteRendererProperties::StaticClass(), Sprite(TEXT("/Game/OmaBench/Materials/M_FxRain.M_FxRain"), true));
+		FName Co = B.Add(TEXT("PU"), TEXT("Collision")); B.Set(TEXT("PU"), Co, TEXT("KillOnCollision"), TEXT("true"));
+		Draw(B, TEXT("M_FxRain"), true);
+		B.Next(Tpl, TEXT("Sheets"), 111); B.Emitter(Bounds(4500, 4500, -1500, 3500));
+		Rate(B, TEXT("=User.RainRate * 0.0015")); Init(B, TEXT("0.9"), TEXT("1.3"), TEXT("0.62,0.70,0.85,0.035")); Size(B, TEXT("45,420"), TEXT("130,900"));
+		Box(B, TEXT("5200,5200,1400"), TEXT("0,900,1500"));
+		Av = B.Add(TEXT("PS"), TEXT("AddVelocity")); B.Set(TEXT("PS"), Av, TEXT("Velocity"), TEXT("=float3(170 + 120 * ") + Gust + TEXT(", 70 + 55 * ") + Gust + TEXT(", -1500)"));
+		B.Add(TEXT("PU"), TEXT("Solve")); Alpha(B, TEXT("=sin(Particles.NormalizedAge * 3.14159)")); Draw(B, TEXT("M_FxRain"), true, false, 900.f);
 	});
-	// Sparks from a failing neon sign: bursty, bouncing on the wet street (depth-buffer collision).
-	Build(TEXT("NS_Sparks"), 303, [](FSysBuilder& B) {
+	// Splashes: fine droplets thrown up by each impact (bounce off the depth buffer) and, on a quarter of them, a crown.
+	Build(TEXT("NS_Splash"), 202, [&](FSysBuilder& B) {
+		B.Emitter(Bounds(4000, 4000, -400, 400));
+		Rate(B, TEXT("=User.SplashRate * 0.75")); Init(B, TEXT("0.16"), TEXT("0.38"), TEXT("0.72,0.80,0.92,0.45")); Size(B, TEXT("0.5,1.6"), TEXT("1.1,4.5"));
+		Box(B, TEXT("5000,5000,2"), TEXT("=float3(0, 0, 4 - Engine.Owner.Position.z)")); Cone(B, TEXT("50"), TEXT("190"));
+		B.Add(TEXT("PU"), TEXT("Gravity")); B.Add(TEXT("PU"), TEXT("Solve"));
+		FName Co = B.Add(TEXT("PU"), TEXT("Collision")); B.Set(TEXT("PU"), Co, TEXT("Restitution"), TEXT("0.2"));
+		Alpha(B, TEXT("=") + Dry + TEXT(" ? 0.0 : 1.0 - Particles.NormalizedAge")); Draw(B, TEXT("M_FxRain"), true);
+		B.Next(Tpl, TEXT("Crowns"), 212); B.Emitter(Bounds(4000, 4000, -400, 400));
+		Rate(B, TEXT("=User.SplashRate * 0.25")); Init(B, TEXT("0.18"), TEXT("0.30"), TEXT("0.72,0.80,0.92,0.55")); Size(B, TEXT("5,4"), TEXT("13,10"));
+		Box(B, TEXT("5000,5000,1"), TEXT("=float3(0, 0, 4.5 - Engine.Owner.Position.z)"));
+		Alpha(B, TEXT("=") + Dry + TEXT(" ? 0.0 : 1.0")); Draw(B, TEXT("M_FxSplash"), false);
+	});
+	// Run-off: heavy drips in a line along an edge above the street (overpass decks, awnings), each breaking up on impact.
+	// BenchDownpour places one per edge; User.SpanX/SpanY is the length of the edge, User.Fall the height of the drop.
+	Build(TEXT("NS_Drips"), 606, [&](FSysBuilder& B) {
+		B.Emitter(Bounds(4200, 4200, -1100, 100));
+		Rate(B, TEXT("@User.DripRate")); Init(B, TEXT("2.0"), TEXT("2.0"), TEXT("0.80,0.87,1.0,0.9")); Size(B, TEXT("1.0,9"), TEXT("2.2,26"));
+		Box(B, TEXT("=float3(User.SpanX, User.SpanY, 2)"), TEXT("0,0,0")); Cone(B, TEXT("8"), TEXT("40"), TEXT("0,0,-1"));
+		B.Add(TEXT("PU"), TEXT("Gravity")); B.Add(TEXT("PU"), TEXT("Solve"));
+		FName Co = B.Add(TEXT("PU"), TEXT("Collision")); B.Set(TEXT("PU"), Co, TEXT("KillOnCollision"), TEXT("true"));
+		Draw(B, TEXT("M_FxRain"), true);
+		B.Next(Tpl, TEXT("Crowns"), 616); B.Emitter(Bounds(4200, 4200, -1100, 100));
+		Rate(B, TEXT("@User.DripRate")); Init(B, TEXT("0.24"), TEXT("0.36"), TEXT("0.72,0.80,0.92,0.7")); Size(B, TEXT("10,8"), TEXT("20,16"));
+		Box(B, TEXT("=float3(User.SpanX, User.SpanY + 10, 1)"), TEXT("=float3(0, 0, 5 - User.Fall)")); Draw(B, TEXT("M_FxSplash"), false);
+	});
+	// Failing neon sign: a spray of fast fine sparks in stuttering bursts, slower molten beads that bounce and roll on the
+	// street, and a curl of electrical smoke. Bursts follow the sign's flicker (same phase as BenchDownpour).
+	Build(TEXT("NS_Sparks"), 303, [&](FSysBuilder& B) {
+		const FString On = TEXT("(frac(Engine.Time * 0.43 + 0.37) < 0.14)");
 		B.Emitter(Bounds(1500, 1500, -1200, 400));
-		FName Sr = B.Add(TEXT("EU"), TEXT("SpawnRate"));
-		B.Set(TEXT("EU"), Sr, TEXT("SpawnRate"), TEXT("=(frac(Engine.Time * 0.43 + 0.37) < 0.14) ? 4000.0 : 0.0"));
-		FName In = TEXT("InitializeParticle");
-		B.Set(TEXT("PS"), In, TEXT("Lifetime"), TEXT("1.8"));
-		B.Set(TEXT("PS"), In, TEXT("Color Mode"), TEXT("Direct Set"));
-		B.Set(TEXT("PS"), In, TEXT("Color"), TEXT("12,5,1.2,1"));
-		B.Set(TEXT("PS"), In, TEXT("Sprite Size Mode"), TEXT("Non-Uniform"));
-		B.Set(TEXT("PS"), In, TEXT("Sprite Size"), TEXT("1.4,9"));
-		FName Sh = B.Add(TEXT("PS"), TEXT("Shape")); B.Set(TEXT("PS"), Sh, TEXT("Shape Primitive"), TEXT("Sphere")); B.Set(TEXT("PS"), Sh, TEXT("Sphere Radius"), TEXT("25"));
-		FName Cn = B.Add(TEXT("PS"), TEXT("Cone")); B.Set(TEXT("PS"), Cn, TEXT("Cone Angle"), TEXT("80")); B.Set(TEXT("PS"), Cn, TEXT("Velocity Strength"), TEXT("420"));
-		B.Set(TEXT("PS"), Cn, TEXT("Cone Axis"), TEXT("0,-0.3,-1"));
-		B.Add(TEXT("PU"), TEXT("Gravity"));
-		FName Dr = B.Add(TEXT("PU"), TEXT("Drag")); B.Set(TEXT("PU"), Dr, TEXT("Drag"), TEXT("0.6"));
-		B.Add(TEXT("PU"), TEXT("Solve"));
+		Rate(B, TEXT("=") + On + TEXT(" ? (frac(Engine.Time * 17.0) < 0.5 ? 6400.0 : 400.0) : 0.0")); Init(B, TEXT("0.35"), TEXT("1.1"), TEXT("14,14,14,1")); Size(B, TEXT("0.6,7"), TEXT("1.3,24"));
+		Ball(B, TEXT("10")); Cone(B, TEXT("95"), TEXT("=260 + 520 * frac(Particles.Position.x * 1.37 + Particles.Position.z * 2.11)"), TEXT("0,-0.35,-0.8"));
+		B.Add(TEXT("PU"), TEXT("Gravity")); Drag(B, TEXT("1.4")); B.Add(TEXT("PU"), TEXT("Solve"));
 		FName Co = B.Add(TEXT("PU"), TEXT("Collision")); B.Set(TEXT("PU"), Co, TEXT("Restitution"), TEXT("0.45")); B.Set(TEXT("PU"), Co, TEXT("Friction"), TEXT("0.2"));
-		FName Sc = B.Add(TEXT("PU"), TEXT("ScaleColor")); (void)Sc;
-		B.Renderer(UNiagaraSpriteRendererProperties::StaticClass(), Sprite(TEXT("/Game/OmaBench/Materials/M_FxSpark.M_FxSpark"), true));
+		Draw(B, TEXT("M_FxSpark"), true);
+		B.Next(Tpl, TEXT("Beads"), 313); B.Emitter(Bounds(1500, 1500, -1200, 400));
+		Rate(B, TEXT("=") + On + TEXT(" ? 600.0 : 0.0")); Init(B, TEXT("1.4"), TEXT("2.6"), TEXT("20,20,20,1")); Size(B, TEXT("1.4,2.0"), TEXT("2.6,4.5"));
+		Ball(B, TEXT("8")); Cone(B, TEXT("60"), TEXT("170"), TEXT("0,-0.2,-1"));
+		B.Add(TEXT("PU"), TEXT("Gravity")); Drag(B, TEXT("0.25")); B.Add(TEXT("PU"), TEXT("Solve"));
+		Co = B.Add(TEXT("PU"), TEXT("Collision")); B.Set(TEXT("PU"), Co, TEXT("Restitution"), TEXT("0.5")); B.Set(TEXT("PU"), Co, TEXT("Friction"), TEXT("0.35"));
+		Draw(B, TEXT("M_FxSpark"), true);
+		B.Next(Tpl, TEXT("Fumes"), 323); B.Emitter(Bounds(1500, 1500, -1200, 900));
+		Rate(B, TEXT("=") + On + TEXT(" ? 26.0 : 5.0")); Init(B, TEXT("2.2"), TEXT("3.6"), TEXT("0.34,0.36,0.42,0.13")); Size(B, TEXT("16"), TEXT("30")); Spin(B);
+		Ball(B, TEXT("9")); Cone(B, TEXT("20"), TEXT("55")); Force(B, TEXT("=float3(22 + 26 * ") + Gust + TEXT(", 10, 26)")); Curl(B, TEXT("70"), TEXT("0.008")); Drag(B, TEXT("0.7")); B.Add(TEXT("PU"), TEXT("Solve"));
+		Grow(B, TEXT("=1.0 + 4.5 * sqrt(Particles.NormalizedAge)")); Alpha(B, TEXT("=saturate(Particles.NormalizedAge * 8.0) * pow(1.0 - Particles.NormalizedAge, 1.5)"));
+		Draw(B, TEXT("M_FxSmoke"), false, true, 180.f);
 	});
-	// Vent steam: a rising, curl-noise churned plume of growing lit puffs (~6 m tall). Puffs start small and leave the
-	// ground fast: slow 70 cm puffs growing to 4 m while rising 2 m were cut in half by the street and read as white domes.
-	Build(TEXT("NS_Steam"), 404, [](FSysBuilder& B) {
+	// Vent steam: a fast narrow jet at the grate that slows, spreads and tears into wisps blown over by the gusts, ~6 m up.
+	// Low alpha and a darker albedo: 45 cm puffs at 0.05 stacked up into solid white domes next to the lamps.
+	Build(TEXT("NS_Steam"), 404, [&](FSysBuilder& B) {
 		B.Emitter(Bounds(2500, 2500, -100, 2500));
-		FName Sr = B.Add(TEXT("EU"), TEXT("SpawnRate")); B.Set(TEXT("EU"), Sr, TEXT("SpawnRate"), TEXT("@User.SteamRate"));
-		FName In = TEXT("InitializeParticle");
-		B.Set(TEXT("PS"), In, TEXT("Lifetime"), TEXT("4.5"));
-		B.Set(TEXT("PS"), In, TEXT("Color Mode"), TEXT("Direct Set"));
-		B.Set(TEXT("PS"), In, TEXT("Color"), TEXT("0.55,0.6,0.68,0.05"));
-		B.Set(TEXT("PS"), In, TEXT("Sprite Size Mode"), TEXT("Uniform"));
-		B.Set(TEXT("PS"), In, TEXT("Uniform Sprite Size"), TEXT("45"));
-		FName Sh = B.Add(TEXT("PS"), TEXT("Shape")); B.Set(TEXT("PS"), Sh, TEXT("Shape Primitive"), TEXT("Sphere")); B.Set(TEXT("PS"), Sh, TEXT("Sphere Radius"), TEXT("22"));
-		FName Cn = B.Add(TEXT("PS"), TEXT("Cone")); B.Set(TEXT("PS"), Cn, TEXT("Cone Angle"), TEXT("12")); B.Set(TEXT("PS"), Cn, TEXT("Velocity Strength"), TEXT("260"));
-		FName Cu = B.Add(TEXT("PU"), TEXT("Curl")); B.Set(TEXT("PU"), Cu, TEXT("Noise Strength"), TEXT("220")); B.Set(TEXT("PU"), Cu, TEXT("Noise Frequency"), TEXT("0.004"));
-		FName Dr = B.Add(TEXT("PU"), TEXT("Drag")); B.Set(TEXT("PU"), Dr, TEXT("Drag"), TEXT("0.3"));
-		B.Add(TEXT("PU"), TEXT("Solve"));
-		FName Ss = B.Add(TEXT("PU"), TEXT("ScaleSize")); B.Set(TEXT("PU"), Ss, TEXT("Scale Sprite Size Mode"), TEXT("Uniform")); B.Set(TEXT("PU"), Ss, TEXT("Uniform Scale Factor"), TEXT("=1.0 + Particles.NormalizedAge * 4.0"));
-		FName Sc = B.Add(TEXT("PU"), TEXT("ScaleColor")); B.Set(TEXT("PU"), Sc, TEXT("Scale Alpha"), TEXT("=saturate(Particles.NormalizedAge * 6.0) * (1.0 - Particles.NormalizedAge)"));
-		B.Renderer(UNiagaraSpriteRendererProperties::StaticClass(), Sprite(TEXT("/Game/OmaBench/Materials/M_FxSmoke.M_FxSmoke"), false, true, 220.f));
+		Rate(B, TEXT("@User.SteamRate")); Init(B, TEXT("3.2"), TEXT("5.4"), TEXT("0.40,0.43,0.49,0.05")); Size(B, TEXT("26"), TEXT("52")); Spin(B);
+		Box(B, TEXT("62,62,4"), TEXT("0,0,2")); Cone(B, TEXT("9"), TEXT("=230 + 150 * frac(Particles.Position.x * 0.37 + Particles.Position.y * 0.73)"));
+		Force(B, TEXT("=float3(16 + 30 * ") + Gust + TEXT(", 8 + 12 * ") + Gust + TEXT(", 34)")); Curl(B, TEXT("170"), TEXT("0.0045")); Drag(B, TEXT("0.55")); B.Add(TEXT("PU"), TEXT("Solve"));
+		Grow(B, TEXT("=1.0 + 6.0 * pow(Particles.NormalizedAge, 0.7)")); Alpha(B, TEXT("=saturate(Particles.NormalizedAge * 9.0) * pow(1.0 - Particles.NormalizedAge, 1.6)"));
+		Draw(B, TEXT("M_FxSmoke"), false, true, 220.f);
 	});
-	// Street smoke/haze: big slow lit sprites filling the market canyon around the camera.
-	Build(TEXT("NS_Smoke"), 505, [](FSysBuilder& B) {
-		B.Emitter(Bounds(5000, 5000, -600, 2500));
-		FName Sr = B.Add(TEXT("EU"), TEXT("SpawnRate")); B.Set(TEXT("EU"), Sr, TEXT("SpawnRate"), TEXT("@User.SmokeRate"));
-		FName In = TEXT("InitializeParticle");
-		B.Set(TEXT("PS"), In, TEXT("Lifetime"), TEXT("9"));
-		B.Set(TEXT("PS"), In, TEXT("Color Mode"), TEXT("Direct Set"));
-		B.Set(TEXT("PS"), In, TEXT("Color"), TEXT("0.3,0.33,0.4,0.012"));
-		B.Set(TEXT("PS"), In, TEXT("Sprite Size Mode"), TEXT("Uniform"));
-		B.Set(TEXT("PS"), In, TEXT("Uniform Sprite Size"), TEXT("650"));
-		FName Sh = B.Add(TEXT("PS"), TEXT("Shape")); B.Set(TEXT("PS"), Sh, TEXT("Shape Primitive"), TEXT("Box"));
-		B.Set(TEXT("PS"), Sh, TEXT("Box Size"), TEXT("3000,7000,700"));
-		B.Set(TEXT("PS"), Sh, TEXT("Offset Mode"), TEXT("Default"));
-		B.Set(TEXT("PS"), Sh, TEXT("Offset"), TEXT("=float3(0, 1500, 300 - Engine.Owner.Position.z)"));
-		FName Cu = B.Add(TEXT("PU"), TEXT("Curl")); B.Set(TEXT("PU"), Cu, TEXT("Noise Strength"), TEXT("60")); B.Set(TEXT("PU"), Cu, TEXT("Noise Frequency"), TEXT("0.001"));
-		FName Dr = B.Add(TEXT("PU"), TEXT("Drag")); B.Set(TEXT("PU"), Dr, TEXT("Drag"), TEXT("1.0"));
-		B.Add(TEXT("PU"), TEXT("Solve"));
-		FName Sc = B.Add(TEXT("PU"), TEXT("ScaleColor")); B.Set(TEXT("PU"), Sc, TEXT("Scale Alpha"), TEXT("=sin(Particles.NormalizedAge * 3.14159)"));
-		B.Renderer(UNiagaraSpriteRendererProperties::StaticClass(), Sprite(TEXT("/Game/OmaBench/Materials/M_FxSmoke.M_FxSmoke"), false, true, 500.f));
+	// Street fog: wide flat banks creeping along the street and a thinner, taller haze between the buildings. Same budget and
+	// coverage as the single layer of 6.5 m discs it replaces.
+	Build(TEXT("NS_Smoke"), 505, [&](FSysBuilder& B) {
+		B.Emitter(Bounds(5000, 5500, -600, 2500));
+		Rate(B, TEXT("=User.SmokeRate * 0.6")); Init(B, TEXT("7"), TEXT("11"), TEXT("0.30,0.33,0.40,0.030")); Size(B, TEXT("700,240"), TEXT("1300,420"));
+		Box(B, TEXT("3000,7600,150"), TEXT("=float3(0, 1500, 110 - Engine.Owner.Position.z)"));
+		Force(B, TEXT("=float3(14 + 22 * ") + Gust + TEXT(", 18, 0)")); Curl(B, TEXT("40"), TEXT("0.0012")); Drag(B, TEXT("0.8")); B.Add(TEXT("PU"), TEXT("Solve"));
+		Alpha(B, TEXT("=sin(Particles.NormalizedAge * 3.14159)")); Draw(B, TEXT("M_FxSmoke"), false, true, 500.f);
+		B.Next(Tpl, TEXT("Haze"), 515); B.Emitter(Bounds(5000, 5500, -600, 2500));
+		Rate(B, TEXT("=User.SmokeRate * 0.4")); Init(B, TEXT("8"), TEXT("12"), TEXT("0.28,0.31,0.40,0.014")); Size(B, TEXT("600"), TEXT("950")); Spin(B);
+		Box(B, TEXT("3000,7600,900"), TEXT("=float3(0, 1500, 650 - Engine.Owner.Position.z)"));
+		Force(B, TEXT("=float3(18 + 30 * ") + Gust + TEXT(", 14, 4)")); Curl(B, TEXT("60"), TEXT("0.001")); Drag(B, TEXT("0.8")); B.Add(TEXT("PU"), TEXT("Solve"));
+		Alpha(B, TEXT("=sin(Particles.NormalizedAge * 3.14159)")); Draw(B, TEXT("M_FxSmoke"), false, true, 500.f);
 	});
 	FFileHelper::SaveStringToFile(Report, *(FPaths::ProjectSavedDir() / TEXT("omafx_report.txt")));
 	UE_LOG(LogOmaFx, Display, TEXT("OMAFX done, %d errors"), TotalErr);

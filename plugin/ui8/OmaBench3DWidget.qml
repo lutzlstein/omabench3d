@@ -29,7 +29,7 @@ Panel {
   readonly property bool quick: setting("quick", false) === true
   readonly property string tests: String(setting("tests", "T1"))
   readonly property string monitor: String(setting("monitor", "auto"))  // auto = highest refresh
-  readonly property string pixel: String(setting("pixel", "auto"))
+  readonly property string pixel: String(setting("pixel", "0"))
   readonly property bool hud: setting("hud", true) !== false
   readonly property string theme: String(setting("theme", "omarchy"))
   readonly property bool sysmon: setting("sysmon", true) !== false
@@ -167,7 +167,7 @@ Panel {
     else if (key === "hud") save({ hud: !hud })
     else if (key === "sysmon") save({ sysmon: !sysmon })
     else if (key === "monitor") save({ monitor: cycle(monitorOptions, monitor, dir) })
-    else if (key === "pixel") save({ pixel: cycle(["auto", "0", "2", "4", "8"], pixel, dir) })
+    else if (key === "pixel") save({ pixel: cycle(["0", "2", "4", "8"], pixel, dir) })
     else if (key === "theme") save({ theme: cycle(themeOptions, theme, dir) })
   }
   function activateRow(i, dir) {

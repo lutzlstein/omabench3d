@@ -82,6 +82,12 @@ private:
 	UPROPERTY() TArray<TObjectPtr<class UNiagaraComponent>> DownpourFx;
 	UPROPERTY() TObjectPtr<AActor> RainHost;
 	UPROPERTY() TObjectPtr<class UExponentialHeightFogComponent> CityFog;
+	UPROPERTY() TObjectPtr<AActor> FogBank;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> FogBankMID;
+	UPROPERTY() TObjectPtr<class ADirectionalLight> MainSun;
+	UPROPERTY() TObjectPtr<class ASkyLight> MainSkyLight;
+	UPROPERTY() TObjectPtr<class APostProcessVolume> MainPPV;
+	UPROPERTY() TArray<TObjectPtr<class USpotLightComponent>> Searchlights;
 	UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> SkyMID;   // night sky dome (per-test cloud/glow params)
 	void UpdateLightning(double T); int32 BoltEv = -1; float BoltAz = 0;
 	void ApplySky(const FString& Id);

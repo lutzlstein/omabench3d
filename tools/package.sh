@@ -3,7 +3,7 @@
 # Vulkan debug/capture layers (validation, api_dump, gfxreconstruct, crash_diagnostic) pruned from the
 # archive: they are only loaded with -vulkandebug and are ~263 MB.
 set -euo pipefail
-cd "$(dirname "$0")/.."; UE="${UE_ROOT:-$HOME/UnrealEngine/5.8.4}"; t0=$(date +%s)
+cd "$(dirname "$0")/.."; UE="${UE_ROOT:-$HOME/UnrealEngine/5.9.0}"; t0=$(date +%s)
 nice -n 19 ionice -c3 "$UE/Engine/Build/BatchFiles/RunUAT.sh" BuildCookRun -project="$PWD/omabench.uproject" -platform=Linux -clientconfig=Development \
   -build -cook -iterate -stage -pak -iostore -archive -archivedirectory="$PWD/Packaged" -nodebuginfo -nop4 -utf8output -unattended > package.log 2>&1 \
   || { grep -E ': error' package.log | head; exit 1; }

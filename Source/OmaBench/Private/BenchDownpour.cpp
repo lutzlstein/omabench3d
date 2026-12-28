@@ -116,6 +116,13 @@ void ABenchGameMode::BuildDownpour()
 	Place(OmaBench::LoadMesh(TEXT("SM_SignH1")), FVector(0, 2500 - 380, 820), 0, Common, 1.2f);  // hangs off the overpass facing the camera
 	Fx(TEXT("NS_Sparks"), Site, SparkPos, 3);
 
+	// Rain water running off the overpass edges and the awning fronts.
+	auto Drips = [&](const FVector& Loc, float SpanX, float SpanY, float Rate, int32 SeedOffset) {
+		if (UNiagaraComponent* C = Fx(TEXT("NS_Drips"), Site, Loc, SeedOffset))
+		{ C->SetVariableFloat(TEXT("SpanX"), SpanX); C->SetVariableFloat(TEXT("SpanY"), SpanY); C->SetVariableFloat(TEXT("Fall"), Loc.Z); C->SetVariableFloat(TEXT("DripRate"), Rate); } };
+	for (int32 i = 0; i < 4; ++i) Drips(FVector(0, (i < 2 ? 2500.f : 5600.f) + ((i % 2) ? 356.f : -356.f), 830), 3100, 4, 260, 40 + i);
+	for (int32 s = -1; s <= 1; s += 2) { Drips(FVector(s * 1066, 3150, 232), 4, 4900, 330, 50 + s); Drips(FVector(s * 1066, 7400, 232), 4, 2100, 140, 60 + s); }
+
 	// Big systems: smoke fills the market, drones swarm overhead; rain + splashes follow the camera.
 	Fx(TEXT("NS_Smoke"), Site, FVector(0, 3000, 0), 5);
 	// Patrol drones: a few scripted actors (no physics, no particles) flying smooth deterministic

@@ -104,8 +104,8 @@ void ABenchHUD::DrawHUD()
 	if (T < 4.0)
 	{
 		const FString Boot[] = {
-			TEXT("TYRELL-OMABENCH ESPER  v0.2  // LUTZLSTEIN SYSTEMS 2019-2026"),
-			FString::Printf(TEXT("UE 5.8 :: VULKAN :: PALETTE %s"), *GM->GetThemeName().ToUpper()),
+			TEXT("TYRELL-OMABENCH ESPER  v0.5  // LUTZLSTEIN SYSTEMS 2019-2026"),
+			FString::Printf(TEXT("UE 5.9 :: VULKAN :: PALETTE %s"), *GM->GetThemeName().ToUpper()),
 			FString::Printf(TEXT("GPU0 ... %s  [OK]"), *GRHIAdapterName.ToUpper()),
 			FString::Printf(TEXT("SCENE %s :: %s // %s [LOCKED]"), *GM->GetTestId(), *GM->GetTestName().ToUpper(), *Serial),
 			TEXT("VOIGHT-KAMPFF CALIBRATION .......... [OK]"),

@@ -158,7 +158,7 @@ case "$cmd" in
   start)
     app="$(expand "${2:-}")"; tests="${3:-T1}"; res="${4:-native}"; passes="${5:-1}"
     fs="${6:-1}"; quick="${7:-0}"; warm="${8:-}"; dur="${9:-}"; mon="${10:-auto}"
-    pixel="${11:-auto}"; hud="${12:-1}"; theme="${13:-omarchy}"; sysmon="${14:-1}"; tier="${15:-auto}"
+    pixel="${11:-0}"; hud="${12:-1}"; theme="${13:-omarchy}"; sysmon="${14:-1}"; tier="${15:-auto}"
     [[ -x "$app" ]] || { echo "not installed: $app" >&2; exit 3; }
     running_pid >/dev/null && { echo "already running" >&2; exit 4; }
     [[ "$tests" =~ ^[A-Za-z0-9,]{1,64}$ ]] || { echo "bad tests" >&2; exit 2; }

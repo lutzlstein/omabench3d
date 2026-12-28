@@ -1,6 +1,8 @@
 #include "BenchGameMode.h"
+#include "BenchCommon.h"
 #include "UnrealClient.h"
 #include "BenchHUD.h"
+#include "Components/SpotLightComponent.h"
 #include "Engine/LocalFogVolume.h"
 #include "Components/LocalFogVolumeComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -119,7 +121,7 @@ void ABenchGameMode::ParseArgs()
 	bNoSysmon = FParse::Param(Cmd, TEXT("nosysmon"));
 	FParse::Value(Cmd, TEXT("-monitor="), MonitorName); FParse::Value(Cmd, TEXT("-refresh="), MonitorHz);
 	bNoPostFx = FParse::Param(Cmd, TEXT("nopostfx"));
-	PixelSize = FMath::Max(1, FMath::RoundToInt(ResY / 360.f));
+	PixelSize = 0;   // v0.5.0: crisp native-res filmic default; pass -pixel=2|4|8 for optional retro CRT mode
 	{ FString T; if (FParse::Value(Cmd, TEXT("-tier="), T)) Tier = TierCfg(T.ToLower()).Name; }
 	bProfileGpu = FParse::Param(Cmd, TEXT("profilegpu"));
 	// -cpuload=0: no traffic / crowd / debris (A/B baseline). -cpuscale=F scales those counts (dev tuning).
@@ -256,8 +258,10 @@ void ABenchGameMode::BuildScene()
 	};
 	UHierarchicalInstancedStaticMeshComponent* Ground = MakeHISM(CubeMesh, StreetMaterial, TEXT("Street"), [](UMaterialInstanceDynamic*){});
 	UHierarchicalInstancedStaticMeshComponent* Towers[2] = {
-		MakeHISM(CubeMesh, TowerMaterial, TEXT("TowersWarm"), [&](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("WindowColor"), Warm); }),
-		MakeHISM(CubeMesh, TowerMaterial, TEXT("TowersCool"), [&](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("WindowColor"), Neon[1]); M->SetScalarParameterValue(TEXT("LitFraction"), 0.3f); }) };
+		MakeHISM(CubeMesh, TowerMaterial, TEXT("TowersWarm"), [&](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("WindowColor"), FMath::Lerp(FLinearColor(1.0f, 0.74f, 0.42f), Warm, 0.30f)); M->SetScalarParameterValue(TEXT("LitFraction"), 0.28f); M->SetScalarParameterValue(TEXT("Glow"), 4.5f); }),
+		MakeHISM(CubeMesh, TowerMaterial, TEXT("TowersCool"), [&](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("WindowColor"), FMath::Lerp(FLinearColor(0.48f, 0.78f, 1.0f), Neon[1], 0.45f)); M->SetScalarParameterValue(TEXT("LitFraction"), 0.22f); M->SetScalarParameterValue(TEXT("Glow"), 4.0f); }) };
+	UHierarchicalInstancedStaticMeshComponent* Crowns = MakeHISM(CubeMesh, ChromeMaterial, TEXT("TowerCrowns"), [](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("Base"), FLinearColor(0.025f, 0.028f, 0.035f)); M->SetScalarParameterValue(TEXT("Roughness"), 0.35f); M->SetScalarParameterValue(TEXT("Metallic"), 0.65f); });
+	UHierarchicalInstancedStaticMeshComponent* Beacons = MakeHISM(CubeMesh, EmitMaterial, TEXT("TowerBeacons"), [](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("Color"), FLinearColor(1.0f, 0.06f, 0.04f) * 28.f); });
 	UHierarchicalInstancedStaticMeshComponent* Signs[5];
 	for (int32 i = 0; i < 5; ++i) Signs[i] = MakeHISM(CubeMesh, SignMaterial, FString::Printf(TEXT("Signs%d"), i), [&](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("Color"), Neon[i]); });
 	UHierarchicalInstancedStaticMeshComponent* Clutter = MakeHISM(CubeMesh, TowerMaterial, TEXT("Clutter"), [&](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("WindowColor"), Neon[2]); M->SetScalarParameterValue(TEXT("LitFraction"), 0.15f); });
@@ -326,11 +330,48 @@ void ABenchGameMode::BuildScene()
 			}
 			Z += H; Wd *= Rng.FRandRange(0.72f, 0.95f); ++Count; CellTop.FindOrAdd(FIntPoint(GX, GY)) = Z;
 		}
+		// Rooftop crown parapet & red aviation beacon on tall canyon-side towers for crisp skyline silhouettes.
+		if (Z > 7500.f && (FMath::Abs(GX) <= 6 || bNearRoute))
+		{
+			Crowns->AddInstance(FTransform(FRotator::ZeroRotator, Base + FVector(0, 0, Z + 90.f), FVector(Wd * 1.04f, Wd * 0.96f, 1.8f)));
+			Crowns->AddInstance(FTransform(FRotator::ZeroRotator, Base + FVector(0, 0, Z + 260.f), FVector(Wd * 0.42f, Wd * 0.38f, 2.6f)));
+			if (Z > 11000.f) Beacons->AddInstance(FTransform(FRotator::ZeroRotator, Base + FVector(0, 0, Z + 460.f), FVector(0.55f, 0.55f, 0.55f)));
+		}
 	}
-	// Moonless sky, dim accent-tinted fill, dense wet haze.
-	ADirectionalLight* Sun = W->SpawnActor<ADirectionalLight>(ADirectionalLight::StaticClass(), FTransform(FRotator(-20, 70, 0)), P);
+	// Colossal Blade Runner stepped arcology pyramid anchoring the south skyline (T2 reveal & T1 horizon).
+	if (UStaticMesh* ArcM = OmaBench::LoadMesh(TEXT("SM_ArcologyPyramid")))
+	{
+		UStaticMeshComponent* Arc = NewObject<UStaticMeshComponent>(City, TEXT("ArcologyPyramid"));
+		Arc->SetStaticMesh(ArcM); Arc->SetMobility(EComponentMobility::Static); Arc->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Arc->SetupAttachment(Root); Arc->SetRelativeTransform(FTransform(FRotator(0, 12.f, 0), FVector(-2500.f, -66000.f, 0.f), FVector(1.f)));
+		Arc->bNeverDistanceCull = true; Arc->SetCastShadow(true);
+		auto MakeMid = [&](UMaterialInterface* B, TFunctionRef<void(UMaterialInstanceDynamic*)> Fn){ UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(B ? B : BaseMaterial.Get(), City); Fn(M); return M; };
+		TMap<FName, UMaterialInterface*> ArcSlots = {
+			{ TEXT("Dark"),      MakeMid(ChromeMaterial, [](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("Base"), FLinearColor(0.022f, 0.024f, 0.030f)); M->SetScalarParameterValue(TEXT("Roughness"), 0.52f); M->SetScalarParameterValue(TEXT("Metallic"), 0.25f); }) },
+			{ TEXT("Chrome"),    MakeMid(ChromeMaterial, [](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("Base"), FLinearColor(0.08f, 0.09f, 0.11f)); M->SetScalarParameterValue(TEXT("Roughness"), 0.28f); M->SetScalarParameterValue(TEXT("Metallic"), 0.85f); }) },
+			{ TEXT("EmitAmber"), MakeMid(EmitMaterial,   [](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("Color"), FLinearColor(1.0f, 0.52f, 0.14f) * 14.f); }) },
+			{ TEXT("EmitWhite"), MakeMid(EmitMaterial,   [](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.92f, 0.94f, 1.0f) * 10.f); }) },
+			{ TEXT("EmitRed"),   MakeMid(EmitMaterial,   [](UMaterialInstanceDynamic* M){ M->SetVectorParameterValue(TEXT("Color"), FLinearColor(1.0f, 0.06f, 0.04f) * 32.f); }) },
+		};
+		OmaBench::BindSlots(Arc, ArcSlots); Arc->RegisterComponent();
+	}
+	// Two slow sweeping volumetric searchlights cutting up into the fog & storm clouds along the avenue.
+	Searchlights.Reset();
+	for (int32 i = 0; i < 2; ++i)
+	{
+		USpotLightComponent* SL = NewObject<USpotLightComponent>(City, *FString::Printf(TEXT("CitySearch%d"), i));
+		SL->SetupAttachment(Root); SL->SetMobility(EComponentMobility::Movable);
+		SL->SetWorldLocationAndRotation(FVector(i ? 1900.f : -1900.f, i ? -18000.f : -8000.f, 350.f), FRotator(68.f, i ? -120.f : 60.f, 0.f));
+		SL->SetLightColor(i ? FLinearColor(0.68f, 0.82f, 1.0f) : FLinearColor(1.0f, 0.86f, 0.66f));
+		SL->SetIntensity(850000.f); SL->SetAttenuationRadius(16000.f); SL->SetOuterConeAngle(11.f); SL->SetInnerConeAngle(4.f);
+		SL->SetCastShadows(false); SL->SetVolumetricScatteringIntensity(4.5f); SL->RegisterComponent();
+		Searchlights.Add(SL);
+	}
+	// Moonless sky / per-test directional rim (reconfigured per test in ActivateTest).
+	ADirectionalLight* Sun = W->SpawnActor<ADirectionalLight>(ADirectionalLight::StaticClass(), FTransform(FRotator(-22, 70, 0)), P);
+	MainSun = Sun;
 	Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
-	Sun->GetLightComponent()->SetIntensity(0.25f); Sun->GetLightComponent()->SetLightColor(Accent);
+	Sun->GetLightComponent()->SetIntensity(0.35f); Sun->GetLightComponent()->SetLightColor(FMath::Lerp(FLinearColor(0.45f, 0.56f, 0.85f), Accent, 0.25f));
 	Cast<UDirectionalLightComponent>(Sun->GetLightComponent())->bAtmosphereSunLight = true;
 	// Night sky dome (replaces the physical atmosphere, which read as pure black at night): overcast zenith,
 	// city light-pollution glow on the horizon, low rain-cloud deck lit from below. One unlit pass; the
@@ -351,8 +392,9 @@ void ABenchGameMode::BuildScene()
 		Dome->SetMaterial(0, SkyMID); Sky->SetRootComponent(Dome); Dome->RegisterComponent();
 	}
 	ASkyLight* SkyL = W->SpawnActor<ASkyLight>(ASkyLight::StaticClass(), FTransform::Identity, P);
+	MainSkyLight = SkyL;
 	SkyL->GetLightComponent()->SetMobility(EComponentMobility::Movable); SkyL->GetLightComponent()->bRealTimeCapture = true;
-	SkyL->GetLightComponent()->SetIntensity(0.4f); SkyL->GetLightComponent()->RecaptureSky();
+	SkyL->GetLightComponent()->SetIntensity(0.42f); SkyL->GetLightComponent()->RecaptureSky();
 	AExponentialHeightFog* Fog = W->SpawnActor<AExponentialHeightFog>(AExponentialHeightFog::StaticClass(), FTransform::Identity, P);
 	UExponentialHeightFogComponent* FogC = Fog->GetComponent(); CityFog = FogC;
 	// Street-bound haze: dense at ground level, falls off fast so the skyline neon still reads.
@@ -361,6 +403,16 @@ void ABenchGameMode::BuildScene()
 	FogC->SetVolumetricFogScatteringDistribution(0.75f); FogC->SetVolumetricFogDistance(12000.f);
 	FogC->SecondFogData.FogDensity = 1.1f; FogC->SecondFogData.FogHeightFalloff = 3.5f; FogC->SecondFogData.FogHeightOffset = 0.f; // steam layer hugging the street
 	FogC->MarkRenderStateDirty();
+	// Drifting fog banks, injected into the volumetric fog around the camera (tiers with volumetric fog only).
+	if (UMaterialInterface* BankM = Cfg().Fog ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/OmaBench/Materials/M_FogBank.M_FogBank")) : nullptr)
+	{
+		FogBank = W->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, P);
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(FogBank, TEXT("Bank"));
+		C->SetStaticMesh(CubeMesh); C->SetMobility(EComponentMobility::Movable); C->SetWorldScale3D(FVector(240, 240, 18));   // 120 m reach = fog distance
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision); C->SetCastShadow(false); C->SetVisibleInRayTracing(false);
+		C->bAffectDistanceFieldLighting = false; C->bAffectDynamicIndirectLighting = false; C->bUseAsOccluder = false; C->bNeverDistanceCull = true;
+		FogBankMID = UMaterialInstanceDynamic::Create(BankM, this); C->SetMaterial(0, FogBankMID); FogBank->SetRootComponent(C); C->RegisterComponent();
+	}
 	// Local steam pockets along the avenue (fixed positions).
 	for (int32 i = 0; i < 14; ++i)
 	{
@@ -423,44 +475,48 @@ void ABenchGameMode::BuildScene()
 	}
 	UpdateCars(0);
 	UE_LOG(LogOmaBench, Log, TEXT("T1 city night: %d building/clutter instances, %d neon signs, %d lights, %d flying cars"), Count, SignCount, NumLights, Cars.Num());
-	// Retro post: bloom, slight chromatic fringe, vignette, scanline material. Fixed values for repeatability.
+	// Filmic ACES post-process by default (v0.5.0). Retro CRT pixelation/dither is opt-in via -pixel=2|4|8.
 	APostProcessVolume* PPV = W->SpawnActor<APostProcessVolume>(APostProcessVolume::StaticClass(), FTransform::Identity, P);
+	MainPPV = PPV;
 	PPV->bUnbound = true; FPostProcessSettings& S = PPV->Settings;
-	S.bOverride_BloomIntensity = true; S.BloomIntensity = 1.2f; S.bOverride_BloomThreshold = true; S.BloomThreshold = 0.8f;
-	S.bOverride_VignetteIntensity = true; S.VignetteIntensity = bNoPostFx ? 0.f : 0.7f;
-	S.bOverride_SceneFringeIntensity = true; S.SceneFringeIntensity = bNoPostFx ? 0.f : 1.2f;
+	const bool bRetro = (PixelSize > 0) && !bNoPostFx;
+	S.bOverride_BloomIntensity = true; S.BloomIntensity = bRetro ? 1.0f : 0.45f;
+	S.bOverride_BloomThreshold = true; S.BloomThreshold = bRetro ? 0.9f : 1.4f;
+	S.bOverride_VignetteIntensity = true; S.VignetteIntensity = bNoPostFx ? 0.f : (bRetro ? 0.65f : 0.28f);
+	S.bOverride_SceneFringeIntensity = true; S.SceneFringeIntensity = bNoPostFx ? 0.f : (bRetro ? 1.0f : 0.15f);
+	S.bOverride_FilmSlope = true; S.FilmSlope = 0.88f;
+	S.bOverride_FilmToe = true; S.FilmToe = 0.55f;
+	S.bOverride_FilmShoulder = true; S.FilmShoulder = 0.26f;
 	S.bOverride_AutoExposureMinBrightness = true; S.AutoExposureMinBrightness = 1.f;
 	S.bOverride_AutoExposureMaxBrightness = true; S.AutoExposureMaxBrightness = 1.f; // fixed exposure -> consistent frames
+	S.bOverride_AutoExposureBias = true; S.AutoExposureBias = 0.0f;
 	S.bOverride_MotionBlurAmount = true; S.MotionBlurAmount = 0.f;
-	if (CrtMaterial && !bNoPostFx)
+	if (CrtMaterial && bRetro)
 	{
 		UMaterialInstanceDynamic* Crt = UMaterialInstanceDynamic::Create(CrtMaterial, this);
-		// Pixel size scales with output height so the virtual grid is ~360 rows at the default (4 px @ 1440p, 3 @ 1080p).
 		Crt->SetScalarParameterValue(TEXT("PixelSize"), float(PixelSize));
-		Crt->SetScalarParameterValue(TEXT("Levels"), PixelSize > 0 ? 10.f : 0.f);
+		Crt->SetScalarParameterValue(TEXT("Levels"), 10.f);
 		Crt->SetScalarParameterValue(TEXT("Scanline"), PixelSize > 1 ? 0.3f : 0.2f);
 		S.AddBlendable(Crt, 1.f);
 	}
-	UE_LOG(LogOmaBench, Log, TEXT("PostFX=%d pixel=%d"), !bNoPostFx, PixelSize);
+	UE_LOG(LogOmaBench, Log, TEXT("PostFX=%d pixel=%d filmic=%d"), !bNoPostFx, PixelSize, !bRetro ? 1 : 0);
 	Camera = W->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), FTransform::Identity, P);
 	Camera->GetCameraComponent()->SetFieldOfView(80.f); Camera->GetCameraComponent()->bConstrainAspectRatio = false;
-	// Rain: moderate shower of 9000 additive streaks in a 6 km x 6 km x 4 km box that follows the camera (fixed seed).
+	// Rain (T1/T2): 14000 additive streaks in a 30 x 30 x 40 m box around the camera (fixed seed).
 	if (RainMaterial)
 	{
 		UInstancedStaticMeshComponent* RainC = NewObject<UInstancedStaticMeshComponent>(Camera, TEXT("Rain"));
 		RainC->SetStaticMesh(CubeMesh);
-		// The default 0.35-0.55 emissive was quantised to black by the CRT dither (Levels) except
-		// for streaks right in front of the lens; keep it subtle (below the 0.8 bloom threshold), theme tinted.
 		UMaterialInstanceDynamic* RainM = UMaterialInstanceDynamic::Create(RainMaterial, Camera);
-		RainM->SetVectorParameterValue(TEXT("Color"), Pal(TEXT("foreground"), FLinearColor(0.7f,0.8f,1.f)) * 0.06f); // subtle, below bloom threshold
+		RainM->SetVectorParameterValue(TEXT("Color"), FMath::Lerp(FLinearColor(0.55f, 0.65f, 0.85f), Pal(TEXT("foreground"), FLinearColor(0.7f,0.8f,1.f)), 0.3f) * (bRetro ? 0.06f : 0.16f));
 		RainC->SetMaterial(0, RainM); RainC->SetMobility(EComponentMobility::Movable);
 		RainC->SetupAttachment(Camera->GetRootComponent()); RainC->SetUsingAbsoluteRotation(true);
 		RainC->SetCollisionEnabled(ECollisionEnabled::NoCollision); RainC->SetCastShadow(false); RainC->SetBoundsScale(40.f); RainC->bAllowCullDistanceVolume = false;
 		RainC->InstancingRandomSeed = 4242; RainC->RegisterComponent();
-		FRandomStream RR(4242);
-		// Camera-relative 3 km x 3 km box; WPO drops each streak 0..BoxHeight below +2000.
+		// Every instance sits at the camera; M_Rain spreads them over the box and wraps them in world space, so the
+		// shower stays put as the camera moves through it.
 		for (int32 i = 0; i < 14000; ++i)
-			RainC->AddInstance(FTransform(FRotator::ZeroRotator, FVector(RR.FRandRange(-1500, 1500), RR.FRandRange(-1500, 1500), 2000.f), FVector(0.012f, 0.012f, 1.6f)));
+			RainC->AddInstance(FTransform(FRotator::ZeroRotator, FVector(0, 0, 2000.f), FVector(0.014f, 0.014f, 1.5f)));
 		RainC->bNeverDistanceCull = true; RainC->SetCullDistances(0, 0); RainC->bUseAsOccluder = false;
 	}
 	UpdateCamera(0);
@@ -555,11 +611,10 @@ TSharedRef<FJsonObject> ABenchGameMode::ApplyRtConfig(const FString& Id)
 	const TPair<const TCHAR*, const TCHAR*> Cfg[] = {
 		{ TEXT("r.Lumen.HardwareRayTracing"), bHw ? TEXT("1") : TEXT("0") },
 		{ TEXT("r.Lumen.HardwareRayTracing.LightingMode"), b2 && bX ? TEXT("2") : TEXT("0") },
-		{ TEXT("r.Lumen.Reflections.HardwareRayTracing"), bHw ? TEXT("1") : TEXT("0") },
+		{ TEXT("r.Lumen.Reflections.HardwareRayTracing.HitLighting"), b2 && bX ? TEXT("1") : TEXT("0") },
 		{ TEXT("r.Lumen.Reflections.ScreenTraces"), b2 && bX ? TEXT("0") : TEXT("1") },
 		{ TEXT("r.Lumen.Reflections.MaxRoughnessToTrace"), b2 ? (bX ? TEXT("0.6") : TEXT("0.5")) : TEXT("0.4") },
-		{ TEXT("r.Lumen.Reflections.MaxReflectionBounces"), b2 ? (bX ? TEXT("4") : TEXT("2")) : TEXT("1") },
-		{ TEXT("r.Lumen.Reflections.MaxRefractionBounces"), b2 && bX ? TEXT("2") : TEXT("0") },
+		{ TEXT("r.Lumen.Reflections.HardwareRayTracing.Translucent.MaxRefractionBounces"), b2 && bX ? TEXT("2") : TEXT("0") },
 		{ TEXT("r.Lumen.TranslucencyReflections.FrontLayer.Enable"), b2 ? TEXT("1") : TEXT("0") },
 		{ TEXT("r.RayTracing.Shadows"), b2 ? TEXT("1") : TEXT("0") },
 		{ TEXT("r.RayTracing.Shadows.SamplesPerPixel"), b2 && bX ? TEXT("2") : TEXT("1") },
@@ -581,16 +636,19 @@ TSharedRef<FJsonObject> ABenchGameMode::ApplyRtConfig(const FString& Id)
 	return O;
 }
 
-// Per-test sky mood: T1 moderate glow / broken overcast, T2 (rooftop, sees the most sky) a stronger
-// glow so the towers silhouette, T3 (downpour) a solid low deck.
+// Per-test sky mood: T1 deep noir overcast, T2 storm-break twilight behind the arcology pyramid,
+// T3 dense low rain deck.
 void ABenchGameMode::ApplySky(const FString& Id)
 {
 	if (!SkyMID) return;
 	const bool b2 = Id == TEXT("T2"), b3 = Id == TEXT("T3");
-	SkyMID->SetScalarParameterValue(TEXT("Glow"), b2 ? 0.08f : b3 ? 0.05f : 0.06f);
-	SkyMID->SetScalarParameterValue(TEXT("CloudCover"), b3 ? 0.22f : b2 ? 0.36f : 0.32f);
+	SkyMID->SetScalarParameterValue(TEXT("Glow"), b2 ? 0.065f : b3 ? 0.045f : 0.055f);
+	SkyMID->SetScalarParameterValue(TEXT("CloudCover"), b3 ? 0.20f : b2 ? 0.34f : 0.30f);
 	SkyMID->SetScalarParameterValue(TEXT("CloudScale"), b3 ? 0.7f : 0.9f);
 	SkyMID->SetVectorParameterValue(TEXT("Wind"), b3 ? FLinearColor(0.03f, 0.012f, 0) : FLinearColor(0.012f, 0.004f, 0));
+	SkyMID->SetScalarParameterValue(TEXT("TwilightAmt"), b2 ? 0.38f : 0.0f);
+	SkyMID->SetScalarParameterValue(TEXT("BreakAz"), -1.5708f);   // -Y south horizon behind SM_ArcologyPyramid
+	SkyMID->SetVectorParameterValue(TEXT("TwilightColor"), FLinearColor(0.08f, 0.15f, 0.30f));
 }
 
 // Distant lightning in every (rainy) scene: deterministic schedule seeded per test, driven by PathTime, so
@@ -636,11 +694,40 @@ void ABenchGameMode::ActivateTest(int32 Index)
 	for (AActor* A : T2Actors) if (A) A->SetActorHiddenInGame(Id != TEXT("T2"));
 	for (AActor* A : T3Actors) if (A) A->SetActorHiddenInGame(Id != TEXT("T3"));
 	SetDownpourActive(Id == TEXT("T3"));
+	const bool b2 = Id == TEXT("T2"), b3 = Id == TEXT("T3");
+	if (MainSun)
+	{
+		MainSun->SetActorRotation(b2 ? FRotator(-11.f, -110.f, 0.f) : FRotator(-22.f, 70.f, 0.f));
+		MainSun->GetLightComponent()->SetIntensity(b2 ? 0.75f : b3 ? 0.18f : 0.35f);
+		MainSun->GetLightComponent()->SetLightColor(b2 ? FLinearColor(0.48f, 0.64f, 0.96f) : FMath::Lerp(FLinearColor(0.45f, 0.56f, 0.85f), Pal(TEXT("accent"), FLinearColor(0.5f, 0.5f, 0.9f)), 0.25f));
+	}
+	if (MainSkyLight)
+	{
+		MainSkyLight->GetLightComponent()->SetIntensity(b2 ? 0.55f : b3 ? 0.35f : 0.42f);
+		MainSkyLight->GetLightComponent()->RecaptureSky();
+	}
+	if (MainPPV)
+	{
+		FPostProcessSettings& S = MainPPV->Settings;
+		S.bOverride_AutoExposureBias = true; S.AutoExposureBias = b2 ? 0.15f : b3 ? 0.10f : 0.0f;
+		S.bOverride_ColorSaturation = true;  S.ColorSaturation = b2 ? FVector4(0.95, 0.98, 1.06, 1.0) : b3 ? FVector4(1.06, 1.02, 1.02, 1.0) : FVector4(1.02, 1.0, 1.04, 1.0);
+		S.bOverride_ColorGain = true;        S.ColorGain = b2 ? FVector4(0.96, 1.00, 1.06, 1.0) : b3 ? FVector4(1.03, 0.99, 0.97, 1.0) : FVector4(1.0, 1.0, 1.02, 1.0);
+		const bool bDof = !bNoPostFx && PixelSize == 0 && Tier != TEXT("light");
+		S.bOverride_DepthOfFieldFstop = bDof; S.DepthOfFieldFstop = b2 ? 4.5f : 5.6f;
+		S.bOverride_DepthOfFieldFocalDistance = bDof; S.DepthOfFieldFocalDistance = b3 ? 1600.f : 3200.f;
+	}
 	if (CityFog)
 	{
-		const bool b3 = Id == TEXT("T3");   // T3 brings its own smoke/steam; keep the global haze lighter there
-		CityFog->SetFogDensity(b3 ? 0.035f : 0.2f); CityFog->SetFogHeightFalloff(b3 ? 1.9f : 1.1f); CityFog->SetVolumetricFogExtinctionScale(b3 ? 0.8f : 3.0f);
-		CityFog->SecondFogData.FogDensity = b3 ? 0.12f : 1.1f; CityFog->MarkRenderStateDirty();
+		CityFog->SetFogDensity(b3 ? 0.030f : b2 ? 0.09f : 0.14f); CityFog->SetFogHeightFalloff(b3 ? 1.9f : b2 ? 0.6f : 1.1f); CityFog->SetVolumetricFogExtinctionScale(b3 ? 0.8f : b2 ? 1.4f : 2.2f);
+		CityFog->SetFogInscatteringColor(b2 ? FLinearColor(0.05f, 0.08f, 0.14f) : FMath::Lerp(FLinearColor(0.04f, 0.045f, 0.07f), Pal(TEXT("accent"), FLinearColor(0.5f,0.5f,0.9f)) * 0.10f, 0.4f));
+		CityFog->SecondFogData.FogDensity = b3 ? 0.10f : b2 ? 0.25f : 0.85f; CityFog->MarkRenderStateDirty();
+	}
+	if (FogBankMID)
+	{
+		// T1: noir canyon banks (~45 m MFP). T2: thin twilight scud (~110 m MFP). T3: light (~80 m MFP).
+		FogBankMID->SetScalarParameterValue(TEXT("Density"), b2 ? 0.009f : b3 ? 0.012f : 0.022f);
+		FogBankMID->SetScalarParameterValue(TEXT("Base"), b2 ? RoofTop - 400.f : 0.f);
+		FogBankMID->SetScalarParameterValue(TEXT("Height"), b3 ? 220.f : 380.f); FogBankMID->SetScalarParameterValue(TEXT("Size"), b3 ? 650.f : 1100.f);
 	}
 	ApplySky(Id);
 	if (RtConfigs.Num() <= Index) RtConfigs.SetNum(Index + 1);
@@ -756,6 +843,17 @@ void ABenchGameMode::Tick(float DeltaSeconds)
 	else if (GetTestId() == TEXT("T3")) UpdateDownpour(FMath::Fmod(PathTime, 60.0));
 	else { UpdateCamera(FMath::Fmod(PathTime, 60.0)); UpdateCars(PathTime); }
 	UpdateLightning(FMath::Fmod(PathTime, 60.0));
+	// Deterministic volumetric searchlight sweep & subtle cinematic DoF focus tracking.
+	for (int32 i = 0; i < Searchlights.Num(); ++i)
+		if (Searchlights[i]) Searchlights[i]->SetWorldRotation(FRotator(64.f + 14.f * FMath::Sin(PathTime * (0.28 + i * 0.11) + i * 1.7), (i ? -120.f : 60.f) + 38.f * FMath::Cos(PathTime * (0.21 + i * 0.09) + i * 2.4), 0.f));
+	if (MainPPV && Camera && MainPPV->Settings.bOverride_DepthOfFieldFocalDistance)
+	{
+		float FocusD = 3200.f;
+		if (GetTestId() == TEXT("T2") && Hero) FocusD = FMath::Clamp(FVector::Dist(Camera->GetActorLocation(), Hero->GetActorLocation()), 600.f, 12000.f);
+		else if (GetTestId() == TEXT("T3")) FocusD = 1600.f;
+		MainPPV->Settings.DepthOfFieldFocalDistance = FocusD;
+	}
+	if (FogBank && Camera) { const FVector L = Camera->GetActorLocation(); FogBank->SetActorLocation(FVector(L.X, L.Y, GetTestId() == TEXT("T2") ? RoofTop : 890.f)); }
 	UpdateCpuLoad(PathTime);
 	// Every timeline restart (warmup -> pass, pass -> pass, test -> test) is a cut: dip to black around it so the
 	// camera jump and the scene reset are never seen. Camera fade is a post tint; the frame's GPU work is unchanged.

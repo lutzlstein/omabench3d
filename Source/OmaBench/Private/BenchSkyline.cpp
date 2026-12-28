@@ -41,7 +41,13 @@ void ABenchGameMode::BuildSkyline()
 	UMaterialInterface* Chrome = ChromeV(FLinearColor(0.85f, 0.86f, 0.9f), 0.08f, 1);
 	UMaterialInterface* Dark = ChromeV(FLinearColor(0.03f, 0.03f, 0.035f), 0.3f, 0.2f);
 	UMaterialInterface* Wet = ChromeV(FLinearColor(0.035f, 0.036f, 0.04f), 0.05f, 0.0f);          // rain-slick roof membrane
-	UMaterialInterface* CurtainWall = ChromeV(FLinearColor(0.03f, 0.04f, 0.05f), 0.03f, 1.0f);      // mirror glass neighbours
+	UMaterialInterface* CurtainWall = MID(TowerMaterial, [&](UMaterialInstanceDynamic* M){
+		M->SetVectorParameterValue(TEXT("WindowColor"), FLinearColor(0.75f, 0.85f, 1.0f));
+		M->SetVectorParameterValue(TEXT("BodyColor"), FLinearColor(0.015f, 0.020f, 0.028f));
+		M->SetScalarParameterValue(TEXT("CurtainWall"), 1.0f);
+		M->SetScalarParameterValue(TEXT("LitFraction"), 0.18f);
+		M->SetScalarParameterValue(TEXT("Glow"), 2.6f);
+	});      // structural glass curtain-wall neighbours with parallax suites + sky-lobby bands
 	UMaterialInterface* Marking = ChromeV(FLinearColor(0.85f, 0.62f, 0.05f), 0.25f, 0.0f);
 	UMaterialInterface* Glass = GlassMaterial ? GlassMaterial.Get() : BaseMaterial.Get();
 	TMap<FName, UMaterialInterface*> Common = { {TEXT("Chrome"), Chrome}, {TEXT("Dark"), Dark}, {TEXT("Glass"), Glass}, {TEXT("Marking"), Marking},
